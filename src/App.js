@@ -30,6 +30,13 @@ const KEYS = {
   SIMPLE:     "myspendr_simple_v1",
   PRIVACY:    "myspendr_privacy_v1",
   TRAVEL_MODE:"myspendr_travel_mode_v1",
+  CARDS:      "myspendr_cards_v1",
+  ACTIVITY:   "myspendr_activity_v1",
+  PIN_SKIP:   "myspendr_pin_skip_v1",
+  BACKUP_META:"myspendr_backup_meta_v1",
+  ONBOARD:    "myspendr_onboard_v1",
+  NW_HISTORY: "myspendr_nw_history_v1",
+  MY_UPI:     "myspendr_upi_v1",
 };
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -89,6 +96,9 @@ function cardChrome(isRetro, border) {
   };
 }
 
+// Money is kept to 2 decimals at every write so repeated splits, refunds and
+// currency conversions can't accumulate floating-point dust (0.1 + 0.2 …).
+function round2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
 function asArray(v)  { return Array.isArray(v) ? v : []; }
 function asObject(v) { return v && typeof v === "object" && !Array.isArray(v) ? v : {}; }
 function asNumber(v, fallback = 0) { const n = Number(v); return Number.isFinite(n) ? n : fallback; }
@@ -110,7 +120,7 @@ function sanitizeExpenses(raw) {
     .map(e => ({
       ...e,
       id: e.id != null ? e.id : uid(),
-      amount: Math.max(0, asNumber(e.amount, 0)),
+      amount: round2(Math.max(0, asNumber(e.amount, 0))),
       category: typeof e.category === "string" ? e.category : "Others",
       note: typeof e.note === "string" ? e.note : "",
       paySource: typeof e.paySource === "string" ? e.paySource : "bank",
@@ -150,6 +160,10 @@ function sanitizePot(raw, defaults) {
       amount: Math.max(0, asNumber(i.amount, 0)),
       frequency: asFreq(i.frequency),
       active: i.active !== false,
+      // These two were silently dropped on every reload before, which reset
+      // the "already credited this month" guard.
+      creditedMonths: [...new Set(asArray(i.creditedMonths).filter(m => typeof m === "string"))].slice(-36),
+      autoDay: Math.max(0, Math.min(28, Math.round(asNumber(i.autoDay, 0)))),
     })),
     extras: asArray(o.extras)
       .filter(e => e && typeof e === "object" && typeof e.date === "string")
@@ -168,6 +182,60 @@ function sanitizeEmis(raw) {
     dueDay: Math.max(1, Math.min(28, Math.round(asNumber(l.dueDay, 5)))),
     paidMonths: [...new Set(asArray(l.paidMonths).filter(m => typeof m === "string"))],
   }));
+}
+function sanitizeCards(raw) {
+  return asArray(raw).filter(c => c && typeof c === "object").map(c => ({
+    ...c,
+    id: c.id != null ? c.id : uid(),
+    name: typeof c.name === "string" && c.name.trim() ? c.name : "Credit card",
+    limit: Math.max(0, asNumber(c.limit, 0)),
+    outstanding: Math.max(0, asNumber(c.outstanding, 0)),
+    billDay: Math.max(1, Math.min(28, Math.round(asNumber(c.billDay, 1)))),
+    dueDay: Math.max(1, Math.min(28, Math.round(asNumber(c.dueDay, 20)))),
+    rewardRate: Math.max(0, Math.min(100, asNumber(c.rewardRate, 0))),
+    minMetMonths: [...new Set(asArray(c.minMetMonths).filter(m => typeof m === "string"))],
+    payments: asArray(c.payments)
+      .filter(p => p && typeof p === "object" && typeof p.date === "string")
+      .map(p => ({
+        id: p.id != null ? p.id : uid(),
+        amount: Math.max(0, asNumber(p.amount, 0)),
+        date: p.date,
+        source: typeof p.source === "string" ? p.source : "bank",
+        cycle: typeof p.cycle === "string" ? p.cycle : p.date.slice(0, 7),
+      }))
+      .slice(-60),
+  }));
+}
+// Activity log: money movements that aren't expenses (manual adjustments,
+// transfers, refunds, card payments, goal moves, imports).
+function sanitizeActivity(raw) {
+  return asArray(raw)
+    .filter(a => a && typeof a === "object" && typeof a.kind === "string")
+    .map(a => ({
+      id: a.id != null ? a.id : uid(),
+      ts: asNumber(a.ts, 0),
+      date: typeof a.date === "string" ? a.date : "",
+      kind: a.kind,
+      amount: round2(Math.max(0, asNumber(a.amount, 0))),
+      from: typeof a.from === "string" ? a.from : "",
+      to: typeof a.to === "string" ? a.to : "",
+      note: typeof a.note === "string" ? a.note : "",
+    }))
+    .slice(0, 500);
+}
+const ACTIVITY_META = {
+  adjust:   { icon:"✏️", label:"Balance adjusted" },
+  transfer: { icon:"⇄",  label:"Transfer" },
+  in:       { icon:"⬇",  label:"Money in" },
+  refund:   { icon:"↩",  label:"Refund" },
+  card:     { icon:"💳", label:"Card payment" },
+  move:     { icon:"🏦", label:"Moved" },
+  goal:     { icon:"🎯", label:"Goal" },
+  import:   { icon:"📄", label:"Statement import" },
+};
+const UPI_RE = /^[\w.\-]{2,256}@[a-zA-Z][a-zA-Z0-9.\-]{1,63}$/;
+function upiLink(vpa, name, amount, note) {
+  return `upi://pay?pa=${encodeURIComponent(vpa)}&pn=${encodeURIComponent(name || "")}&am=${round2(amount).toFixed(2)}&cu=INR&tn=${encodeURIComponent(String(note || "").slice(0, 40))}`;
 }
 function sanitizeRecurring(raw) {
   return asArray(raw).filter(r => r && typeof r === "object").map(r => ({
@@ -191,6 +259,7 @@ function sanitizeCategories(raw, paletteLen) {
       name: c.name,
       colorIdx: Number.isFinite(Number(c.colorIdx)) ? Number(c.colorIdx) : i % paletteLen,
       excludeFromBudget: !!c.excludeFromBudget,
+      limit: Math.max(0, asNumber(c.limit, 0)),   // optional monthly cap for this category
     }))
     .filter(c => (seen.has(c.name) ? false : (seen.add(c.name), true)));
 }
@@ -314,18 +383,45 @@ function getLastNDays(n) {
     return ymd(d);
   });
 }
+function daysInMonth(y, m) { return new Date(y, m + 1, 0).getDate(); }
+// Move a YYYY-MM-DD date forward (dir = 1) or back (dir = -1) by one period.
+// `anchorDay` is the bill's original day of month, so a bill due on the 31st
+// lands on the 28th/29th/30th in shorter months and returns to the 31st -
+// plain setMonth() overflowed instead (Jan 31 + 1 month = Mar 3) and the due
+// date then drifted forever.
+function stepDate(dateStr, freq, anchorDay, dir = 1) {
+  const d = new Date(dateStr + "T00:00:00");
+  if (isNaN(d.getTime())) return dateStr;
+  if (freq === "Weekly") { d.setDate(d.getDate() + 7 * dir); return ymd(d); }
+  const months = freq === "Yearly" ? 12 * dir : dir;
+  const t = new Date(d.getFullYear(), d.getMonth() + months, 1);
+  t.setDate(Math.min(anchorDay || d.getDate(), daysInMonth(t.getFullYear(), t.getMonth())));
+  return ymd(t);
+}
+// First due date on or after today. A bill due today stays on today - the old
+// loop used <= and pushed it a whole cycle ahead, so no reminder ever showed.
 function getNextDueDate(startDate, freq) {
-  const d = new Date(startDate + "T00:00:00");
-  if (isNaN(d.getTime())) return startDate;
-  const now = nowIST(); now.setHours(0,0,0,0);
-  let guard = 0;
-  while (d <= now && guard++ < 1000) {
-    if (freq === "Weekly")       d.setDate(d.getDate() + 7);
-    else if (freq === "Monthly") d.setMonth(d.getMonth() + 1);
-    else if (freq === "Yearly")  d.setFullYear(d.getFullYear() + 1);
-    else break;
-  }
-  return ymd(d);
+  const start = new Date(startDate + "T00:00:00");
+  if (isNaN(start.getTime()) || !RECUR_FREQ_SAFE.includes(freq)) return startDate;
+  const todayStr = getTodayIST();
+  const anchorDay = start.getDate();
+  let cur = startDate, guard = 0;
+  while (cur < todayStr && guard++ < 2000) cur = stepDate(cur, freq, anchorDay);
+  return cur;
+}
+// The bill's day-of-month anchor, taken from its original due date.
+function recurAnchorDay(r) {
+  const d = new Date((r.dueDate || r.nextDue) + "T00:00:00");
+  return isNaN(d.getTime()) ? undefined : d.getDate();
+}
+// A bill's `nextDue` only moves forward when it's paid. This says whether the
+// cycle before it was settled, which drives the "Paid" badge and guards
+// against paying the same cycle twice.
+function recurPaidThisCycle(r) {
+  if (!r.nextDue) return false;
+  const prevDue = stepDate(r.nextDue, r.frequency, recurAnchorDay(r), -1);
+  if (r.lastPaidFor) return r.lastPaidFor >= prevDue;
+  return (r.paid || []).some(d => d >= prevDue);   // records from before lastPaidFor existed
 }
 function isInCurrentMonth(dateStr) {
   const ist = nowIST();
@@ -410,6 +506,41 @@ function buildAmortization(principal, annualRate, tenureMonths) {
     };
   });
 }
+// Principal still owed after the instalments paid so far.
+function emiOutstanding(loan) {
+  const paid = Math.min((loan.paidMonths || []).length, Number(loan.tenure) || 0);
+  if (paid === 0) return Number(loan.principal) || 0;
+  const sched = buildAmortization(loan.principal, loan.rate, loan.tenure);
+  return sched[paid - 1] ? sched[paid - 1].balance : 0;
+}
+// Effect of a lump-sum prepayment, both ways banks offer it: keep the EMI and
+// finish sooner, or keep the tenure and pay a lower EMI. Interest figures are
+// approximate (the last instalment is usually smaller than a full EMI).
+function prepaymentImpact(loan, amount) {
+  const outstanding = emiOutstanding(loan);
+  const remaining = Math.max(0, (Number(loan.tenure) || 0) - (loan.paidMonths || []).length);
+  const emi = Number(loan.emi) || 0;
+  const pre = Math.max(0, Math.min(Number(amount) || 0, outstanding));
+  const newBal = outstanding - pre;
+  const r = (Number(loan.rate) || 0) / 12 / 100;
+  let newMonths;
+  if (newBal <= 0 || emi <= 0) newMonths = 0;
+  else if (r === 0) newMonths = Math.ceil(newBal / emi);
+  else {
+    const x = 1 - (r * newBal) / emi;
+    newMonths = x <= 0 ? remaining : Math.ceil(-Math.log(x) / Math.log(1 + r));
+  }
+  newMonths = Math.min(newMonths, remaining);
+  const oldInterest = Math.max(0, emi * remaining - outstanding);
+  const newInterest = Math.max(0, emi * newMonths - newBal);
+  return {
+    outstanding: Math.round(outstanding), prepay: Math.round(pre), remaining, newMonths,
+    monthsSaved: Math.max(0, remaining - newMonths),
+    interestSaved: Math.max(0, Math.round(oldInterest - newInterest)),
+    newEmi: remaining > 0 && newBal > 0 ? Math.round(calcEMI(newBal, loan.rate, remaining)) : 0,
+  };
+}
+
 function toMonthlyAmount(amount, frequency) {
   const n = Number(amount) || 0;
   // FIX: a month is 52/12 weeks, not 4. The old `* 4` under-counted every
@@ -445,7 +576,7 @@ function getStreakRank(count) {
 // images. This is a plain card that follows the app's existing retro/normal
 // styling and shows the same information: streak count, rank, the last 14
 // days, and the log / freeze actions.
-function StreakCard({ streak, todayLogged, last14, freezeData, dark, isRetro, accent, cardBg, border, textMain, textMute, subbg, cardStyle, onLog, onFreeze }) {
+function StreakCard({ streak, todayLogged, last14, freezeData, canFreeze, freezeHint, dark, isRetro, accent, cardBg, border, textMain, textMute, subbg, cardStyle, onLog, onFreeze }) {
   const rank = getStreakRank(streak.count);
   const longest = Math.max(streak.longestStreak || 0, streak.count || 0);
   const logged = new Set(streak.loggedDates || []);
@@ -504,7 +635,7 @@ function StreakCard({ streak, todayLogged, last14, freezeData, dark, isRetro, ac
                     ? `2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`
                     : isToday ? `1.5px solid ${accent}` : `1px solid ${border}`,
                 }}/>
-                <span style={{ fontSize: 8, color: textMute, lineHeight: 1 }}>{dayLabels[dow]}</span>
+                <span style={{ fontSize:10, color: textMute, lineHeight: 1 }}>{dayLabels[dow]}</span>
               </div>
             );
           })}
@@ -526,33 +657,34 @@ function StreakCard({ streak, todayLogged, last14, freezeData, dark, isRetro, ac
           }}>
           {todayLogged ? "Logged today ✓" : "Log a no-spend day"}
         </button>
-        <button onClick={onFreeze} disabled={freezeData.available <= 0 || todayLogged}
-          title={`${freezeData.available} freeze token${freezeData.available !== 1 ? "s" : ""} available`}
+        <button onClick={onFreeze} disabled={!canFreeze}
+          title={`${freezeData.available} freeze token${freezeData.available !== 1 ? "s" : ""} available · covers a missed yesterday`}
           style={{
             padding: "11px 14px",
             borderRadius: isRetro ? 0 : 12,
             border: isRetro ? `2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}` : `1px solid ${border}`,
             background: isRetro ? cardBg : subbg,
-            color: freezeData.available > 0 && !todayLogged ? textMain : textMute,
+            color: canFreeze ? textMain : textMute,
             fontSize: 13, fontWeight: isRetro ? 800 : 600,
-            cursor: freezeData.available > 0 && !todayLogged ? "pointer" : "default",
+            cursor: canFreeze ? "pointer" : "default",
             display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap",
           }}>
           🛡️ <span style={{ fontFamily: "'DM Mono',monospace", fontSize: 12 }}>{freezeData.available}/{freezeData.earned}</span>
         </button>
       </div>
+      {freezeHint && <p style={{ margin:"10px 0 0",fontSize:11,color:"#f59e0b",fontWeight:600 }}>🛡️ {freezeHint}</p>}
     </div>
   );
 }
 
-// Freeze token - 1 earned per 7 days elapsed in the month
+// Freeze tokens - one earned for every 7 days of the month
 // On month boundary reset: usedThisMonth resets to 0, re-earn starts fresh
 function getFreezeData(shieldState) {
   const ist = nowIST();
   const currentMonth = `${ist.getFullYear()}-${String(ist.getMonth()+1).padStart(2,"0")}`;
   const dayOfMonth = ist.getDate(); // 1-based
-  // Tokens earned = floor of (dayOfMonth-1)/7  → 1 at day 7, 2 at day 14, 3 at day 21, 4 at day 28
-  const earned = Math.floor((dayOfMonth - 1) / 7);
+  // 1 token on day 7, 2 on day 14, 3 on day 21, 4 on day 28.
+  const earned = Math.floor(dayOfMonth / 7);
   // Reset if we're in a new month
   const usedThisMonth = shieldState.lastResetMonth === currentMonth ? (shieldState.usedThisMonth || 0) : 0;
   const available = Math.max(0, earned - usedThisMonth);
@@ -560,28 +692,30 @@ function getFreezeData(shieldState) {
 }
 
 // ── EMI DUE DATE REMINDERS ────────────────────────────────────────────────
-// Returns reminder objects (same shape as recurring reminders) for loans
-// whose next due date is within 3 days (or overdue).
-function getEmiNextDueDate(loan, today) {
-  // FIX: this used `d.toISOString().slice(0,7)` to build the month key, but
-  // toISOString converts to UTC first. For an IST user with dueDay = 1, local
-  // midnight on the 1st is 18:30 on the last day of the *previous* month in
-  // UTC, so the key came out one month early and never matched the keys
-  // written by payEmi (which uses `today.slice(0,7)`). Paid EMIs kept showing
-  // as unpaid forever. ym() reads the local fields directly.
-  // FIX: `today` was accepted but ignored, so this drifted out of sync with
-  // the rest of the app on a midnight rollover.
+// Which month's instalment is next: the first unpaid month counting from the
+// first month ever paid, so a missed month stays visible (and is paid first)
+// instead of disappearing the moment the current month is paid. With no
+// payments yet it's the current month - a loan tracked from midway doesn't
+// suddenly show years of "missed" instalments.
+function getEmiDueMonth(loan, today) {
   const base = today ? new Date(today + "T00:00:00") : nowIST();
-  base.setHours(0, 0, 0, 0);
-  const dd = Math.max(1, Math.min(28, Number(loan.dueDay) || 5));
-  const d = new Date(base.getFullYear(), base.getMonth(), dd);
-  if ((loan.paidMonths || []).includes(ym(d))) {
-    // This month is settled - next instalment is next month
-    d.setMonth(d.getMonth() + 1);
+  const cur = new Date(base.getFullYear(), base.getMonth(), 1);
+  const paid = new Set(loan.paidMonths || []);
+  const sortedPaid = [...paid].sort();
+  let d = new Date(cur);
+  if (sortedPaid.length) {
+    const [y, m] = sortedPaid[0].split("-").map(Number);
+    const first = new Date(y, m - 1, 1);
+    if (first < cur) d = first;
   }
-  // Otherwise leave it: if the due day has already passed it is overdue,
-  // and an overdue instalment should keep showing until it is paid.
-  return ymd(d);
+  let guard = 0;
+  while (paid.has(ym(d)) && guard++ < 1200) d.setMonth(d.getMonth() + 1);
+  return ym(d);
+}
+function getEmiNextDueDate(loan, today) {
+  const [y, m] = getEmiDueMonth(loan, today).split("-").map(Number);
+  const dd = Math.max(1, Math.min(28, Number(loan.dueDay) || 5));
+  return ymd(new Date(y, m - 1, dd));
 }
 function getEmiReminders(emis, today, dismissedMap) {
   return emis
@@ -607,6 +741,81 @@ function getEmiReminders(emis, today, dismissedMap) {
     .sort((a, b) => a.daysUntil - b.daysUntil);
 }
 
+// ── CREDIT CARDS ──────────────────────────────────────────────────────────
+// A card is a liability, not an account. Spending on it raises `outstanding`
+// (the expense counts toward budgets the day it is swiped); paying the bill
+// moves money from a bank/cash into the card. A bill payment is deliberately
+// NOT an expense - logging it again would double-count every card purchase.
+function isCardSource(src) { return typeof src === "string" && src.startsWith("card:"); }
+// Indian card convention: 5% of the balance, floor of ₹200 (or the whole
+// balance if it's smaller than that).
+function cardMinDue(outstanding) {
+  const o = Math.max(0, Number(outstanding) || 0);
+  if (o <= 200) return Math.round(o);
+  return Math.max(200, Math.round(o * 0.05));
+}
+// Payments are tagged with the bill cycle (the YYYY-MM of the due date they
+// were paying towards), not the calendar month they were made in, so paying
+// February's bill early in late January still counts for February.
+function cardPaidInCycle(card, cycleKey) {
+  return (card.payments || []).filter(p => p.cycle === cycleKey).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+}
+function cardCycleSettled(card, cycleKey) {
+  return (Number(card.outstanding) || 0) <= 0 || (card.minMetMonths || []).includes(cycleKey);
+}
+// Same shape as getEmiNextDueDate: this month's due date until that bill is
+// handled (cleared, or at least the minimum paid), then next month's. An
+// unpaid past due date stays put so it keeps showing as overdue.
+function getCardNextDueDate(card, today) {
+  const base = today ? new Date(today + "T00:00:00") : nowIST();
+  base.setHours(0, 0, 0, 0);
+  const d = new Date(base.getFullYear(), base.getMonth(), Math.max(1, Math.min(28, Number(card.dueDay) || 20)));
+  if (cardCycleSettled(card, ym(d))) d.setMonth(d.getMonth() + 1);
+  return ymd(d);
+}
+// Statement view from the card's statement day: spend in the last closed
+// cycle (what the bill is made of) and spend since then (unbilled).
+function cardStatement(card, expenses, today) {
+  const t = new Date(today + "T00:00:00");
+  const day = Math.max(1, Math.min(28, Number(card.billDay) || 1));
+  const close = new Date(t.getFullYear(), t.getMonth(), day);
+  if (close > t) close.setMonth(close.getMonth() - 1);
+  const prevClose = new Date(close.getFullYear(), close.getMonth() - 1, day);
+  const closeStr = ymd(close), prevStr = ymd(prevClose);
+  const src = `card:${card.id}`;
+  let billed = 0, unbilled = 0;
+  expenses.forEach(e => {
+    if (e.paySource !== src) return;
+    if (e.date > prevStr && e.date <= closeStr) billed += e.amount;
+    else if (e.date > closeStr) unbilled += e.amount;
+  });
+  return { closeStr, billed, unbilled };
+}
+function getCardReminders(cards, today, dismissedMap) {
+  return asArray(cards)
+    .map(card => {
+      const out = Number(card.outstanding) || 0;
+      if (out <= 0) return null;
+      const due = getCardNextDueDate(card, today);
+      const days = daysFromToday(due);
+      if (days > 3) return null;
+      if (dismissedMap && dismissedMap[`cc-${card.id}`] === today) return null;
+      return {
+        id: `cc-${card.id}`,
+        name: `${card.name} bill`,
+        amount: out,
+        minDue: cardMinDue(out),
+        daysUntil: days,
+        dueDateStr: formatDate(due),
+        category: "Bills",
+        isCard: true,
+        cardId: card.id,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.daysUntil - b.daysUntil);
+}
+
 function groupByDate(expenses) {
   const grouped = {}, dailyTotal = {};
   [...expenses]
@@ -624,18 +833,24 @@ function groupByDate(expenses) {
 // refundBank now, so these are cash-only and the dead field is gone.
 function deductPot(pot, source, amount) {
   if (source !== "cash") return pot;
-  return { ...pot, usableCash: Math.max(0, (Number(pot.usableCash)||0) - (Number(amount)||0)) };
+  return { ...pot, usableCash: round2(Math.max(0, (Number(pot.usableCash)||0) - (Number(amount)||0))) };
 }
 function refundPot(pot, source, amount) {
   if (source !== "cash") return pot;
-  return { ...pot, usableCash: (Number(pot.usableCash)||0) + (Number(amount)||0) };
+  return { ...pot, usableCash: round2((Number(pot.usableCash)||0) + (Number(amount)||0)) };
 }
 // Resolve which bank object is active given paySource and banks list
 function resolveBank(paySource, banks) {
-  if (!paySource || paySource === "cash") return null;
+  if (!paySource || paySource === "cash" || isCardSource(paySource)) return null;
   const id = paySource.startsWith("bank:") ? paySource.slice(5) : null;
   if (!id) return banks[0] || null;
   return banks.find(b => String(b.id) === id) || banks[0] || null;
+}
+// Small pill shown next to each expense: Cash / Bank / Card.
+function paySourceBadge(paySource, dark) {
+  if (paySource === "cash") return { label:"Cash", icon:<CashIcon/>, bg:dark?"#052e16":"#dcfce7", color:dark?"#86efac":"#16a34a" };
+  if (isCardSource(paySource)) return { label:"Card", icon:<CardIcon/>, bg:dark?"#2e1065":"#ede9fe", color:dark?"#c4b5fd":"#7c3aed" };
+  return { label:"Bank", icon:<BankIcon/>, bg:dark?"#172554":"#dbeafe", color:dark?"#93c5fd":"#2563eb" };
 }
 // FIX: these used to map over `banks` and, if the id in paySource no longer
 // existed (its account had been deleted), silently match nothing - the expense
@@ -654,7 +869,7 @@ function applyToBank(banks, paySource, delta, clampAtZero) {
   if (idx === -1) return banks;
   return banks.map((b, i) => {
     if (i !== idx) return b;
-    const next = (Number(b.balance)||0) + delta;
+    const next = round2((Number(b.balance)||0) + delta);
     return { ...b, balance: clampAtZero ? Math.max(0, next) : next };
   });
 }
@@ -814,6 +1029,21 @@ const RETRO_CAT_PALETTE = [
   { bg:"#e8eaf8", text:"#33418a" },
   { bg:"#f7f0dc", text:"#8a6b1f" },
 ];
+// Merchant keywords used to guess a category (receipt OCR, statement import).
+const CATEGORY_HINTS = [
+  { cat:"Food",          words:["food","restaurant","cafe","swiggy","zomato","hotel","dhaba","mess","biryani","pizza","burger","dominos","mcdonald","kfc","starbucks","chaayos","eatsure"] },
+  { cat:"Groceries",     words:["grocery","supermarket","mart","bigbasket","blinkit","zepto","instamart","dmart","kirana","vegetables","fruits","jiomart","more retail"] },
+  { cat:"Travel",        words:["travel","uber","ola","rapido","auto","bus","train","metro","flight","fuel","petrol","diesel","irctc","redbus","makemytrip","indigo","fastag","hpcl","bpcl","iocl","indian oil"] },
+  { cat:"Shopping",      words:["shopping","amazon","flipkart","myntra","ajio","meesho","nykaa","cloth","shoes","mall","decathlon"] },
+  { cat:"Bills",         words:["bill","electricity","water","gas","internet","broadband","mobile","recharge","insurance","airtel","jio","bescom","tneb","msedcl","act fibernet"] },
+  { cat:"Entertainment", words:["entertainment","movie","pvr","inox","netflix","spotify","hotstar","bookmyshow","gaming","youtube premium","prime video"] },
+];
+// Categories are kept in alphabetical order everywhere (dropdowns, Manage
+// Categories, filters). "Others" is the catch-all, so it stays at the end.
+function sortCategories(list) {
+  return [...list].sort((a, b) =>
+    a.name === "Others" ? 1 : b.name === "Others" ? -1 : a.name.localeCompare(b.name, "en", { sensitivity: "base" }));
+}
 const DEFAULT_CATEGORIES = [
   {name:"Food",colorIdx:0},{name:"Groceries",colorIdx:1},{name:"Travel",colorIdx:2},
   {name:"Shopping",colorIdx:3},{name:"Bills",colorIdx:4},{name:"Entertainment",colorIdx:5},
@@ -904,8 +1134,9 @@ async function hashPin(pin, salt) {
 }
 async function setPin(pin) {
   const salt = bufToB64(crypto.getRandomValues(new Uint8Array(16)));
-  storageSet(KEYS.PIN, { v: 2, salt, hash: await hashPin(pin, salt) });
+  storageSet(KEYS.PIN, { v: 2, salt, hash: await hashPin(pin, salt), len: pin.length });
   storageRemove(PIN_LOCK_KEY);
+  storageRemove(KEYS.PIN_SKIP);
 }
 async function verifyPin(pin) {
   const stored = storageGet(KEYS.PIN, null);
@@ -928,6 +1159,10 @@ function hasStoredPin() {
   const s = storageGet(KEYS.PIN, null);
   if (!s) return false;
   return typeof s === "string" ? s.length === 4 : !!(s.salt && s.hash);
+}
+function getPinLength() {
+  const s = storageGet(KEYS.PIN, null);
+  return s && typeof s === "object" && s.len === 6 ? 6 : 4;
 }
 function getPinLock() {
   const l = storageGet(PIN_LOCK_KEY, { fails: 0, until: 0 });
@@ -1005,9 +1240,6 @@ const SunIcon    = ({ style }) => <svg width="18" height="18" viewBox="0 0 24 24
 const MoonIcon   = ({ style }) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>;
 const EyeIcon    = ({ style }) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>;
 const EyeOffIcon = ({ style }) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.62 21.62 0 0 1 5.06-6.06M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.6 21.6 0 0 1-2.94 4.24M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>;
-const FlameIcon  = ({ size=16, style }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={{ ...ICON_SAFE_STYLE, ...style }}><path d="M12 2C9.17 2 7 4.17 7 7c0 1.57.68 2.97 1.76 3.95C7.65 12.07 7 13.46 7 15c0 2.76 2.24 5 5 5s5-2.24 5-5c0-1.54-.65-2.93-1.76-4.05C16.32 9.97 17 8.57 17 7c0-2.83-2.17-5-5-5zm0 16c-1.65 0-3-1.35-3-3 0-.93.42-1.76 1.08-2.33C10.66 13.16 11.31 14 12 14s1.34-.84 1.92-1.33C14.58 13.24 15 14.07 15 15c0 1.65-1.35 3-3 3z"/></svg>;
-const ShieldIcon = ({ style }) => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>;
-const TrophyIcon = ({ style }) => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><polyline points="8 17 12 21 16 17"/><path d="M17 3H7a2 2 0 0 0-2 2v6a7 7 0 0 0 14 0V5a2 2 0 0 0-2-2z"/><path d="M5 7H2a1 1 0 0 0-1 1v3a4 4 0 0 0 4 4"/><path d="M19 7h3a1 1 0 0 1 1 1v3a4 4 0 0 1-4 4"/></svg>;
 const EditIcon   = ({ style }) => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>;
 const TrashIcon  = ({ style }) => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>;
 const RepeatIcon = ({ style }) => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>;
@@ -1018,6 +1250,7 @@ const PiggyIcon  = ({ style }) => <svg width="18" height="18" viewBox="0 0 24 24
 const ZapIcon    = ({ style }) => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>;
 const BankIcon   = ({ style }) => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><line x1="3" y1="22" x2="21" y2="22"/><line x1="6" y1="18" x2="6" y2="11"/><line x1="10" y1="18" x2="10" y2="11"/><line x1="14" y1="18" x2="14" y2="11"/><line x1="18" y1="18" x2="18" y2="11"/><polygon points="12 2 20 7 4 7"/></svg>;
 const CashIcon   = ({ style }) => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>;
+const CardIcon   = ({ style }) => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/><line x1="5" y1="15" x2="10" y2="15"/></svg>;
 const ChevronL   = ({ style }) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><polyline points="15 18 9 12 15 6"/></svg>;
 const GridIcon   = ({ style }) => <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>;
 const BellIcon   = ({ size=15, style }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ ...ICON_SAFE_STYLE, ...style }}><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>;
@@ -1034,13 +1267,44 @@ const ChevDown   = ({ color, style }) => <svg width="16" height="16" viewBox="0 
 // ════════════════════════════════════════════════════════════════════════════
 // ERROR BOUNDARY
 // ════════════════════════════════════════════════════════════════════════════
+// The biometric credential is tied to this device's authenticator, so it is
+// useless (and only confusing) inside a backup restored elsewhere.
+const BACKUP_EXCLUDE = new Set([KEYS.BIO_CRED]);
+function downloadBackup() {
+  const data = {};
+  Object.values(KEYS).forEach(k => {
+    if (BACKUP_EXCLUDE.has(k)) return;
+    const raw = localStorage.getItem(k);
+    if (raw !== null) data[k] = raw;
+  });
+  const payload = { app:"mySpendr", version:3, exportedAt:new Date().toISOString(), data };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type:"application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = `myspendr-backup-${getTodayIST()}.json`;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  storageSet(KEYS.BACKUP_META, { ...asObject(storageGet(KEYS.BACKUP_META, {})), lastBackup: Date.now() });
+}
+
 class ErrorBoundary extends React.Component {
   constructor(props) { super(props); this.state = { error: null }; }
   static getDerivedStateFromError(error) { return { error }; }
   componentDidCatch(error, info) { console.error("[ErrorBoundary]", error, info); }
+  // "Try again" alone just re-rendered the same bad data. Offer a way out:
+  // save everything first, then wipe this device's copy if it keeps failing.
+  resetData() {
+    if (!window.confirm("Delete all mySpendr data on this device? Download a backup first if you haven't.")) return;
+    try {
+      Object.values(KEYS).forEach(k => localStorage.removeItem(k));
+      localStorage.removeItem(PIN_LOCK_KEY);
+    } catch { /* storage unavailable */ }
+    window.location.reload();
+  }
   render() {
     if (this.state.error) {
       const { dark } = this.props;
+      const btn = { border:"none", borderRadius:12, padding:"10px 18px", fontSize:14, fontWeight:600, cursor:"pointer" };
       return (
         <div style={{ minHeight: "100vh", background: dark ? "#030712" : "#f8fafc", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 32, fontFamily: "'DM Sans', sans-serif" }}>
           <div style={{ fontSize: 48, marginBottom: 16 }}>⚠️</div>
@@ -1048,12 +1312,11 @@ class ErrorBoundary extends React.Component {
           <p style={{ margin: "0 0 24px", color: "#6b7280", fontSize: 14, textAlign: "center", maxWidth: 320 }}>
             {this.state.error.message || "An unexpected error occurred."}
           </p>
-          <button
-            onClick={() => this.setState({ error: null })}
-            style={{ background: "#4f46e5", color: "#fff", border: "none", borderRadius: 12, padding: "10px 24px", fontSize: 14, fontWeight: 600, cursor: "pointer" }}
-          >
-            Try again
-          </button>
+          <div style={{ display:"flex", flexDirection:"column", gap:8, width:"100%", maxWidth:260 }}>
+            <button onClick={() => this.setState({ error: null })} style={{ ...btn, background:"#4f46e5", color:"#fff" }}>Try again</button>
+            <button onClick={() => { try { downloadBackup(); } catch { /* nothing to save */ } }} style={{ ...btn, background:dark?"#1f2937":"#e5e7eb", color:dark?"#f9fafb":"#111827" }}>Download backup</button>
+            <button onClick={() => this.resetData()} style={{ ...btn, background:"none", color:"#ef4444", border:"1px solid #ef4444" }}>Reset app data</button>
+          </div>
         </div>
       );
     }
@@ -1073,43 +1336,6 @@ function Toast({ msg }) {
   );
 }
 
-function ConfettiBurst({ active, onDone }) {
-  const canvasRef = useRef(null);
-  useEffect(() => {
-    if (!active) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
-    const particles = Array.from({ length: 80 }, () => ({
-      x: canvas.width / 2, y: canvas.height * 0.4,
-      vx: (Math.random() - 0.5) * 14,
-      vy: (Math.random() - 0.7) * 14,
-      color: ["#f97316","#fbbf24","#34d399","#818cf8","#f472b6","#60a5fa"][Math.floor(Math.random()*6)],
-      size: 6 + Math.random() * 8, life: 1, decay: 0.012 + Math.random()*0.01,
-    }));
-    let rafId;
-    function draw() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      particles.forEach(p => {
-        p.x += p.vx; p.y += p.vy; p.vy += 0.35; p.life -= p.decay;
-        if (p.life <= 0) return;
-        ctx.globalAlpha = p.life;
-        ctx.fillStyle = p.color;
-        ctx.beginPath(); ctx.arc(p.x, p.y, p.size/2, 0, Math.PI*2); ctx.fill();
-      });
-      ctx.globalAlpha = 1;
-      if (particles.some(p => p.life > 0)) rafId = requestAnimationFrame(draw);
-      else { ctx.clearRect(0, 0, canvas.width, canvas.height); onDone?.(); }
-    }
-    rafId = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(rafId);
-  }, [active]);
-  if (!active) return null;
-  return <canvas ref={canvasRef} style={{ position:"fixed",inset:0,zIndex:9999,pointerEvents:"none" }}/>;
-}
-
 function MoneyBag({ fillPercent, amount = 0, size = "md" }) {
   const clamp = Math.max(0, Math.min(100, fillPercent));
   const barColor = clamp <= 20 ? "#ef4444" : clamp <= 40 ? "#f97316" : clamp <= 60 ? "#f59e0b" : "#fbbf24";
@@ -1123,7 +1349,7 @@ function MoneyBag({ fillPercent, amount = 0, size = "md" }) {
   return (
     <div style={{ display:"flex",flexDirection:"column",alignItems:"center",gap:6 }}>
       <style>{`@keyframes _bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}@keyframes _pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.04)}}.mbob{animation:_bob 2s ease-in-out infinite}.mpulse{animation:_pulse 2s ease-in-out infinite}`}</style>
-      <div className="mbob" title={`₹${absAmount.toLocaleString()}`}
+      <div className="mbob" title={`₹${absAmount.toLocaleString("en-IN")}`}
         style={{ fontSize, lineHeight:1, userSelect:"none", fontWeight:800, fontFamily:"'DM Mono',monospace", color:barColor, display:"flex", gap:tier>1?"0.04em":0 }}>
         {Array.from({ length: tier }, (_, i) => <span key={i}>₹</span>)}
       </div>
@@ -1134,12 +1360,13 @@ function MoneyBag({ fillPercent, amount = 0, size = "md" }) {
   );
 }
 
-function SourcePill({ value, onChange, dark, subbg, border, textMute, banks, isRetro }) {
+function SourcePill({ value, onChange, dark, subbg, border, textMute, banks, cards, isRetro }) {
   const { border: cardBorder } = cardChrome(isRetro, border);
   const bankList = (banks||[]).length > 0 ? banks : [{ id:"bank", name:"Bank", isDefault:true }];
   const options = [
     ...bankList.map(b => ({ v:`bank:${b.id}`, label:b.name, color:"#2563eb", icon:<BankIcon/> })),
     { v:"cash", label:"Cash", color:"#16a34a", icon:<CashIcon/> },
+    ...(cards||[]).map(c => ({ v:`card:${c.id}`, label:c.name, color:"#7c3aed", icon:<CardIcon/> })),
   ];
   const normalised = value === "bank"
     ? `bank:${(bankList.find(b=>b.isDefault)||bankList[0]).id}`
@@ -1180,7 +1407,7 @@ function SwipeableRow({ onDelete, children, border, dark, cardBg }) {
   return (
     <div style={{ position:"relative",overflow:"hidden",opacity:deleting?0:1,transition:deleting?"opacity 0.25s":"none" }}>
       <div style={{ position:"absolute",right:0,top:0,bottom:0,width:REVEAL,background:"#ef4444",display:"flex",alignItems:"center",justifyContent:"center",flexDirection:"column",gap:2 }}>
-        <TrashIcon/><span style={{ fontSize:9,fontWeight:700,color:"#fff",letterSpacing:"0.05em" }}>DELETE</span>
+        <TrashIcon/><span style={{ fontSize:10,fontWeight:700,color:"#fff",letterSpacing:"0.05em" }}>DELETE</span>
       </div>
       <div onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd}
         style={{ transform:`translateX(${offset}px)`,transition:offset===0&&!deleting?"transform 0.3s cubic-bezier(0.25,0.46,0.45,0.94)":"none",background:cardBg||"inherit",position:"relative",zIndex:1 }}>
@@ -1216,7 +1443,7 @@ function ReminderBanner({ item, onDismiss, onPay, dark }) {
             <span style={{ fontSize:14,fontWeight:700,color:accent }}>{item.name}</span>
             <span style={{ fontSize:11,fontWeight:600,padding:"1px 7px",borderRadius:99,background:accent,color:"#fff" }}>{label}</span>
           </div>
-          <div style={{ fontSize:12,color:dark?"#9ca3af":"#6b7280" }}>₹{item.amount.toLocaleString()} · due {item.dueDateStr}</div>
+          <div style={{ fontSize:12,color:dark?"#9ca3af":"#6b7280" }}>₹{item.amount.toLocaleString("en-IN")} · due {item.dueDateStr}</div>
         </div>
         <div style={{ display:"flex",gap:6,flexShrink:0 }}>
           <button onClick={() => onPay(item,"bank")} style={{ background:dark?"#064e3b":"#d1fae5",color:dark?"#34d399":"#065f46",border:"none",borderRadius:9,padding:"5px 9px",fontSize:11,fontWeight:700,cursor:"pointer",display:"flex",alignItems:"center",gap:3 }}><BankIcon/>Pay</button>
@@ -1262,6 +1489,8 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
   const hasCred = !!loadBioCred();
   const [mode, setMode] = useState(hasPin ? "enter" : "setup");
   const [digits, setDigits] = useState([]);
+  const [setupLen, setSetupLen] = useState(4);
+  const pinLen = mode === "enter" ? getPinLength() : setupLen;
   const [tempPin, setTempPin] = useState("");
   const [shake, setShake] = useState(false);
   const [bioAvail, setBioAvail] = useState(false);
@@ -1316,10 +1545,10 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
     finally { setBioLoading(false); }
   }
   function press(d) {
-    if (lockedOut || digits.length >= 4) return;
+    if (lockedOut || digits.length >= pinLen) return;
     const next = [...digits, d];
     setDigits(next);
-    if (next.length === 4) {
+    if (next.length === pinLen) {
       clearTimeout(submitTimer.current);
       submitTimer.current = setTimeout(() => submit(next), 120);
     }
@@ -1363,7 +1592,6 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
 
   if (offerBioSetup) return (
     <div className={isRetro?"retro-sharp":undefined} style={{ minHeight:"100vh",background:bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",fontFamily:"'DM Sans',sans-serif",padding:24 }}>
-      <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@500&family=Racing+Sans+One&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
       {isRetro && <style>{`.retro-sharp, .retro-sharp *, .retro-sharp *::before, .retro-sharp *::after { border-radius:0 !important; } .retro-sharp { font-family:'Space Grotesk','DM Sans',sans-serif !important; } .retro-sharp [style*="monospace"] { font-family:'Space Mono',monospace !important; }`}</style>}
       <div style={{ width:"100%",maxWidth:320,display:"flex",flexDirection:"column",alignItems:"center",gap:12 }}>
         <div style={{ fontSize:56 }}>🔑</div>
@@ -1380,7 +1608,7 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
 
   const firstName = (userName||"").trim().split(" ")[0];
   const title = mode === "setup" ? "Set a PIN" : mode === "confirm" ? "Confirm PIN" : firstName ? `Welcome back, ${firstName}` : "Welcome back";
-  const subtitle = mode === "setup" ? "Choose a 4-digit PIN to secure your data"
+  const subtitle = mode === "setup" ? `Choose a ${setupLen}-digit PIN to secure your data`
     : mode === "confirm" ? "Re-enter your PIN to confirm"
     : hasCred ? "Unlock with biometrics or enter your PIN"
     : "Enter your PIN to continue";
@@ -1388,7 +1616,6 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
 
   return (
     <div className={isRetro?"retro-sharp":undefined} style={{ minHeight:"100vh",background:bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",fontFamily:"'DM Sans',sans-serif",padding:24 }}>
-      <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@500&family=Racing+Sans+One&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
       <style>{`
         @keyframes shake{0%,100%{transform:translateX(0)}20%,60%{transform:translateX(-8px)}40%,80%{transform:translateX(8px)}}
         ${isRetro ? `.retro-sharp, .retro-sharp *, .retro-sharp *::before, .retro-sharp *::after { border-radius:0 !important; } .retro-sharp { font-family:'Space Grotesk','DM Sans',sans-serif !important; } .retro-sharp [style*="monospace"] { font-family:'Space Mono',monospace !important; }` : ``}
@@ -1402,8 +1629,13 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
             Too many attempts — try again in {lockSecondsLeft}s
           </p>
         )}
+        {mode === "setup" && digits.length === 0 && (
+          <button onClick={() => setSetupLen(l => (l === 4 ? 6 : 4))} style={{ margin:"-16px 0 16px",background:"none",border:"none",cursor:"pointer",color:textMute,fontSize:12,textDecoration:"underline" }}>
+            Use a {setupLen === 4 ? 6 : 4}-digit PIN instead
+          </button>
+        )}
         <div style={{ display:"flex",gap:14,marginBottom:32,animation:shake?"shake 0.4s ease":"none" }}>
-          {[0,1,2,3].map(i => (
+          {Array.from({ length: pinLen }, (_, i) => i).map(i => (
             <div key={i} style={{ width:14,height:14,background:digits.length>i?safeAccent:(isRetro?(dark?RETRO_THEME_DARK.cardBg:RETRO_THEME.cardBg):dark?"#1f2937":"#e5e7eb"),border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`2px solid ${digits.length>i?safeAccent:(dark?"#374151":"#d1d5db")}`,transition:"background 0.15s" }} />
           ))}
         </div>
@@ -1427,7 +1659,7 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
         )}
         {bioError && <p style={{ margin:"8px 0 0",fontSize:12,color:"#ef4444",textAlign:"center" }}>{bioError}</p>}
         {mode === "setup" && (
-          <button onClick={onUnlock} style={{ marginTop:16,background:"none",border:"none",cursor:"pointer",color:textMute,fontSize:12,textDecoration:"underline" }}>Skip for now</button>
+          <button onClick={() => { storageSet(KEYS.PIN_SKIP, true); onUnlock(); }} style={{ marginTop:16,background:"none",border:"none",cursor:"pointer",color:textMute,fontSize:12,textDecoration:"underline" }}>Skip — don't use a PIN</button>
         )}
       </div>
     </div>
@@ -1469,7 +1701,7 @@ function CategoryBubbles({ categories, catTotals, getCatStyle, getCatAccent, onS
         style={{ width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",background:cardBg,border:cardBorder,borderRadius:R_card===0?0:(open?"16px 16px 0 0":16),boxShadow:open?"none":cardShadow,padding:"10px 14px",cursor:"pointer" }}>
         <div style={{ display:"flex",alignItems:"center",gap:8 }}>
           <span style={{ fontSize:13,fontWeight:600,color:dark?"#f9fafb":"#111827" }}>Categories</span>
-          {totalSpent>0 && <span style={{ fontSize:12,color:textMute }}>₹{totalSpent.toLocaleString()} total</span>}
+          {totalSpent>0 && <span style={{ fontSize:12,color:textMute }}>₹{totalSpent.toLocaleString("en-IN")} total</span>}
         </div>
         <div style={{ transform:open?"rotate(180deg)":"rotate(0deg)",transition:"transform 0.2s" }}>
           <ChevDown color={textMute}/>
@@ -1494,7 +1726,7 @@ function CategoryBubbles({ categories, catTotals, getCatStyle, getCatAccent, onS
                   />
                 ))}
                 <text x={CX} y={CY-6} textAnchor="middle" style={{ fontSize:10,fill:textMute,fontFamily:"DM Sans,sans-serif" }}>{displayLabel}</text>
-                <text x={CX} y={CY+12} textAnchor="middle" style={{ fontSize:15,fontWeight:700,fill:dark?"#f9fafb":"#111827",fontFamily:"DM Mono,monospace" }}>₹{displayVal.toLocaleString()}</text>
+                <text x={CX} y={CY+12} textAnchor="middle" style={{ fontSize:15,fontWeight:700,fill:dark?"#f9fafb":"#111827",fontFamily:"DM Mono,monospace" }}>₹{displayVal.toLocaleString("en-IN")}</text>
               </svg>
               <div style={{ flex:1,display:"flex",flexDirection:"column",gap:6 }}>
                 {segments.map(seg => (
@@ -1521,7 +1753,7 @@ function CategoryBubbles({ categories, catTotals, getCatStyle, getCatAccent, onS
                 <div style={{ flex:1,textAlign:"left" }}>
                   <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4 }}>
                     <span style={{ fontSize:13,fontWeight:600,color:dark?"#f9fafb":"#111827" }}>{cat.name}</span>
-                    <span style={{ fontSize:12,fontWeight:700,color:acc,fontFamily:"'DM Mono',monospace" }}>{spent>0?`₹${spent.toLocaleString()}`:"-"}</span>
+                    <span style={{ fontSize:12,fontWeight:700,color:acc,fontFamily:"'DM Mono',monospace" }}>{spent>0?`₹${spent.toLocaleString("en-IN")}`:"-"}</span>
                   </div>
                   <div style={{ width:"100%",height:5,borderRadius:99,background:dark?"#1f2937":"#f3f4f6",overflow:"hidden" }}>
                     <div style={{ height:5,borderRadius:99,width:`${pct}%`,background:acc,transition:"width 0.5s ease" }}/>
@@ -1559,7 +1791,7 @@ function SpendingTrendChart({ data, dark, cardBg, border, textMute, textMain, is
       <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:14 }}>
         <div>
           <p style={{ margin:0,fontSize:11,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.08em",color:textMute }}>6-Month Trend</p>
-          <p style={{ margin:"3px 0 0",fontSize:20,fontWeight:800,fontFamily:"'DM Mono',monospace",color:textMain }}>₹{current.toLocaleString()}</p>
+          <p style={{ margin:"3px 0 0",fontSize:20,fontWeight:800,fontFamily:"'DM Mono',monospace",color:textMain }}>₹{current.toLocaleString("en-IN")}</p>
         </div>
         <div style={{ textAlign:"right" }}>
           {prev > 0 && (
@@ -1567,7 +1799,7 @@ function SpendingTrendChart({ data, dark, cardBg, border, textMute, textMain, is
               {trend>0?"+":""}{trend}% vs last month
             </span>
           )}
-          <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>Avg ₹{avg6.toLocaleString()}/mo</p>
+          <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>Avg ₹{avg6.toLocaleString("en-IN")}/mo</p>
         </div>
       </div>
       <svg width="100%" viewBox={`0 0 ${(BAR_W+GAP)*6-GAP+40} ${H+30}`} style={{ overflow:"visible" }}>
@@ -1581,7 +1813,7 @@ function SpendingTrendChart({ data, dark, cardBg, border, textMute, textMain, is
             <g key={d.label}>
               <rect x={x} y={y} width={BAR_W} height={barH} rx={6} fill={col} style={{ transition:"height 0.5s,y 0.5s" }}/>
               {d.total>0 && (
-                <text x={x+BAR_W/2} y={y-5} textAnchor="middle" style={{ fontSize:9,fill:isActive?(dark?"#818cf8":"#4f46e5"):textMute,fontFamily:"DM Mono,monospace",fontWeight:isActive?700:500 }}>
+                <text x={x+BAR_W/2} y={y-5} textAnchor="middle" style={{ fontSize:10,fill:isActive?(dark?"#818cf8":"#4f46e5"):textMute,fontFamily:"DM Mono,monospace",fontWeight:isActive?700:500 }}>
                   {d.total>=1000?(d.total/1000).toFixed(d.total%1000===0?0:1)+"k":d.total}
                 </text>
               )}
@@ -1614,7 +1846,7 @@ function SettingsSection({ title, icon, open, onToggle, border, textMain, textMu
   );
 }
 
-function ExpenseDateList({ grouped, dailyTotal, today, dark, cardBg, border, subbg, textMute, getCatStyle, editExpense, deleteExpense, setDrillCat, isRetro }) {
+function ExpenseDateList({ grouped, dailyTotal, today, dark, cardBg, border, subbg, textMute, getCatStyle, editExpense, deleteExpense, setDrillCat, isRetro, onRefund, expandAll }) {
   const { border: cardBorder, shadow: cardShadow, radius: R_card } = cardChrome(isRetro, border);
   const sortedDates = useMemo(() => Object.keys(grouped).sort((a,b) => new Date(b)-new Date(a)), [grouped]);
   const [openDates, setOpenDates] = useState(() => {
@@ -1648,7 +1880,7 @@ function ExpenseDateList({ grouped, dailyTotal, today, dark, cardBg, border, sub
       {sortedDates.map((dk, idx) => {
         const daySpend = dailyTotal[dk] || 0;
         const isToday = dk===today;
-        const isOpen = openDates[dk];
+        const isOpen = expandAll || openDates[dk];   // search results open every day
         const items = grouped[dk];
         const isLast = idx === sortedDates.length-1;
         return (
@@ -1661,7 +1893,7 @@ function ExpenseDateList({ grouped, dailyTotal, today, dark, cardBg, border, sub
                 <span style={{ fontSize:11,color:textMute }}>{items.length} item{items.length!==1?"s":""}</span>
               </div>
               <div style={{ display:"flex",alignItems:"center",gap:8 }}>
-                <span style={{ fontSize:12,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#ef4444",background:dark?"rgba(239,68,68,0.1)":"#fff1f2",padding:"1px 8px",borderRadius:99 }}>-₹{daySpend.toLocaleString()}</span>
+                <span style={{ fontSize:12,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#ef4444",background:dark?"rgba(239,68,68,0.1)":"#fff1f2",padding:"1px 8px",borderRadius:99 }}>-₹{daySpend.toLocaleString("en-IN")}</span>
                 {!isToday && (
                   <div style={{ transform:isOpen?"rotate(180deg)":"rotate(0deg)",transition:"transform 0.2s",flexShrink:0 }}>
                     <ChevDown color={textMute}/>
@@ -1679,27 +1911,32 @@ function ExpenseDateList({ grouped, dailyTotal, today, dark, cardBg, border, sub
                       <div style={{ display:"flex",alignItems:"center",gap:6 }}>
                         <p style={{ margin:0,fontSize:14,fontWeight:700 }}>
                           {item.fxCurrency
-                            ? <>{getCurrency(item.fxCurrency).symbol}{Number(item.fxAmount).toLocaleString()} <span style={{ fontSize:11,fontWeight:500,color:textMute }}>(₹{item.amount.toLocaleString()})</span></>
-                            : <>₹{item.amount.toLocaleString()}</>}
+                            ? <>{getCurrency(item.fxCurrency).symbol}{Number(item.fxAmount).toLocaleString("en-IN")} <span style={{ fontSize:11,fontWeight:500,color:textMute }}>(₹{item.amount.toLocaleString("en-IN")})</span></>
+                            : <>₹{item.amount.toLocaleString("en-IN")}</>}
                         </p>
-                        <span style={{ display:"flex",alignItems:"center",gap:2,fontSize:10,fontWeight:600,padding:"1px 5px",borderRadius:6,
-                          background:item.paySource==="cash"?(dark?"#052e16":"#dcfce7"):(dark?"#172554":"#dbeafe"),
-                          color:item.paySource==="cash"?(dark?"#86efac":"#16a34a"):(dark?"#93c5fd":"#2563eb") }}>
-                          {item.paySource==="cash"?<CashIcon/>:<BankIcon/>}
-                          {item.paySource==="cash"?"Cash":"Bank"}
-                        </span>
+                        {(() => { const b = paySourceBadge(item.paySource, dark); return (
+                          <span style={{ display:"flex",alignItems:"center",gap:2,fontSize:10,fontWeight:600,padding:"1px 5px",borderRadius:6,background:b.bg,color:b.color }}>
+                            {b.icon}{b.label}
+                          </span>
+                        ); })()}
                         {item.trip && (
                           <span style={{ display:"flex",alignItems:"center",gap:2,fontSize:10,fontWeight:600,padding:"1px 5px",borderRadius:6,background:dark?"rgba(249,115,22,0.15)":"#fff7ed",color:"#f97316" }}>
                             ✈️ {item.trip}
+                          </span>
+                        )}
+                        {Number(item.refunded) > 0 && (
+                          <span style={{ fontSize:10,fontWeight:600,padding:"1px 5px",borderRadius:6,background:dark?"rgba(22,163,74,0.15)":"#dcfce7",color:"#16a34a" }}>
+                            ↩ ₹{Number(item.refunded).toLocaleString("en-IN")} refunded
                           </span>
                         )}
                       </div>
                       {item.note && <p style={{ margin:0,fontSize:12,color:textMute }}>{item.note}</p>}
                     </div>
                   </div>
-                  <div style={{ display:"flex",gap:10 }}>
-                    <button onClick={() => { haptic(5); editExpense(item); }} style={btnDanger}><EditIcon/></button>
-                    <button onClick={() => { haptic([10,40,10]); deleteExpense(item.id); }} style={btnDanger}><TrashIcon/></button>
+                  <div style={{ display:"flex",gap:4 }}>
+                    <button onClick={() => { haptic(5); editExpense(item); }} style={btnDanger} aria-label="Edit"><EditIcon/></button>
+                    {onRefund && item.amount > 0 && <button onClick={() => { haptic(5); onRefund(item); }} style={{ ...btnDanger,fontSize:15 }} title="Record a refund" aria-label="Record a refund">↩</button>}
+                    <button onClick={() => { haptic([10,40,10]); deleteExpense(item.id); }} style={btnDanger} aria-label="Delete"><TrashIcon/></button>
                   </div>
                 </div>
               </SwipeableRow>
@@ -1729,11 +1966,13 @@ function VoiceLogger({ categories, onAdd, dark, cardBg, border, textMute, textMa
     const amtMatch = t.match(/[₹rs\s]*([\d,]+(?:\.\d+)?)/);
     const amount = amtMatch ? parseFloat(amtMatch[1].replace(/,/g,"")) : null;
     const catNames = categories.map(c => c.name.toLowerCase());
-    let category = categories[0]?.name || "";
+    let category = categories.find(c => c.name === "Others")?.name || categories[0]?.name || "";
     for (const c of catNames) {
       if (t.includes(c)) { category = categories.find(x => x.name.toLowerCase()===c)?.name || category; break; }
     }
-    const note = text.replace(/[₹\d,.]+/g,"").replace(new RegExp(category,"i"),"").trim().replace(/\s+/g," ").slice(0,60) || "";
+    // Escape regex characters: a category like "C++" used to throw here.
+    const catPattern = new RegExp(category.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    const note = text.replace(/[₹\d,.]+/g,"").replace(catPattern,"").trim().replace(/\s+/g," ").slice(0,60) || "";
     return { amount, category, note };
   }
 
@@ -1779,7 +2018,7 @@ function VoiceLogger({ categories, onAdd, dark, cardBg, border, textMute, textMa
             <div style={{ marginTop:12,padding:"12px",background:dark?"#052e16":"#f0fdf4",borderRadius:12,border:dark?"1px solid #065f46":"1px solid #bbf7d0" }}>
               <p style={{ margin:"0 0 6px",fontSize:12,color:textMute,fontWeight:600 }}>Detected - confirm to add:</p>
               <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8 }}>
-                <div><p style={{ margin:"0 0 3px",fontSize:11,color:textMute }}>Amount</p><p style={{ margin:0,fontSize:18,fontWeight:800,color:"#16a34a",fontFamily:"monospace" }}>₹{parsed.amount.toLocaleString()}</p></div>
+                <div><p style={{ margin:"0 0 3px",fontSize:11,color:textMute }}>Amount</p><p style={{ margin:0,fontSize:18,fontWeight:800,color:"#16a34a",fontFamily:"monospace" }}>₹{parsed.amount.toLocaleString("en-IN")}</p></div>
                 <div><p style={{ margin:"0 0 3px",fontSize:11,color:textMute }}>Category</p>
                   <select value={parsed.category} onChange={e => setParsed(p => ({ ...p, category:e.target.value }))} style={{ ...inputStyle,padding:"4px 8px",fontSize:13 }}>
                     {categories.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
@@ -1815,24 +2054,32 @@ function ReceiptScanner({ categories, onAdd, dark, cardBg, border, textMute, tex
 
   function parseReceiptText(text) {
     const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
-    const amounts = [];
-    lines.forEach(l => {
-      const m = l.match(/[\d,]+\.?\d{0,2}/g);
-      if (m) m.forEach(n => { const v = parseFloat(n.replace(/,/g,"")); if (v>0&&v<MAX_AMOUNT) amounts.push(v); });
-    });
-    amounts.sort((a,b) => b-a);
-    const amount = amounts[0] || null;
+    const numsIn = l => (l.match(/\d[\d,]*(?:\.\d{1,2})?/g) || [])
+      .map(n => parseFloat(n.replace(/,/g, "")))
+      .filter(v => v > 0 && v < MAX_AMOUNT);
+    // Prefer the number on a "total" line, scanning from the bottom (the grand
+    // total is usually last). The largest number on a receipt is often a bill
+    // or GST number, so that's only the fallback.
+    const totalRe = /(grand\s*total|net\s*(amount|payable)|amount\s*payable|total\s*amount|total|amount\s*due)/i;
+    let amount = null;
+    for (let i = lines.length - 1; i >= 0 && amount == null; i--) {
+      if (totalRe.test(lines[i]) && !/sub\s*-?\s*total/i.test(lines[i])) {
+        const v = numsIn(lines[i]);
+        if (v.length) amount = v[v.length - 1];
+      }
+    }
+    if (amount == null) {
+      // Fallback: largest figure, ignoring long digit runs (phone/bill numbers).
+      const all = lines.flatMap(l => (l.match(/\d[\d,]*(?:\.\d{1,2})?/g) || [])
+        .filter(n => n.replace(/[,.]/g, "").length <= 7)
+        .map(n => parseFloat(n.replace(/,/g, "")))
+        .filter(v => v > 0 && v < MAX_AMOUNT));
+      amount = all.length ? Math.max(...all) : null;
+    }
     const lower = text.toLowerCase();
-    let category = categories[0]?.name || "Food";
-    const hints = [
-      ["food","restaurant","cafe","swiggy","zomato","hotel","dhaba","mess","biryani","pizza","burger"],
-      ["grocery","supermarket","mart","bigbasket","blinkit","zepto","kirana","vegetables","fruits"],
-      ["travel","uber","ola","rapido","auto","bus","train","metro","flight","fuel","petrol"],
-      ["shopping","amazon","flipkart","myntra","cloth","shoes","mall"],
-      ["bill","electricity","water","gas","internet","mobile","recharge","insurance"],
-      ["entertainment","movie","pvr","inox","netflix","spotify","gaming"],
-    ];
-    const catNames = ["Food","Groceries","Travel","Shopping","Bills","Entertainment"];
+    let category = categories.find(c => c.name === "Others")?.name || categories[0]?.name || "Others";
+    const hints = CATEGORY_HINTS.map(h => h.words);
+    const catNames = CATEGORY_HINTS.map(h => h.cat);
     for (let i = 0; i < hints.length; i++) {
       if (hints[i].some(k => lower.includes(k))) {
         const match = categories.find(c => c.name===catNames[i]) || categories.find(c => c.name.toLowerCase()===catNames[i].toLowerCase());
@@ -1940,7 +2187,7 @@ function ReceiptScanner({ categories, onAdd, dark, cardBg, border, textMute, tex
 // ════════════════════════════════════════════════════════════════════════════
 // EMI TAB
 // ════════════════════════════════════════════════════════════════════════════
-function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inputBorder, setExpenses, setPot, showToast, today, logDay, accent, emis: emisProp, setEmis: setEmisProp, banks, setBanks, mny, isRetro }) {
+function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inputBorder, showToast, today, accent, emis: emisProp, setEmis: setEmisProp, mny, isRetro, onPayEmi, onMarkPaid }) {
   const { border: cardBorder, shadow: cardShadow, radius: R_card } = cardChrome(isRetro, border);
   const safeAccent = accent || "#4f46e5";
   // FIX: this component used to keep its own copy of the EMI list, seeded from
@@ -1958,6 +2205,7 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
   const [editId, setEditId] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
   const [dueDay, setDueDay] = useState("5"); // day-of-month EMI is due
+  const [prepay, setPrepay] = useState("");  // prepayment calculator input
 
   // Persistence lives in App - see the KEYS.EMI effect there.
 
@@ -1989,22 +2237,9 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
     resetForm();
   }
   function deleteEmi(id) { setEmis(prev => prev.filter(e => e.id!==id)); showToast("Loan removed."); }
-  // FIX: this was a divergent second copy of the EMI payment logic - it had no
-  // tenure guard and, unlike the reminder path, couldn't pay from cash, so the
-  // same action behaved differently depending on which button you pressed.
-  function payEmi(loan, source = "bank") {
-    const monthKey = today.slice(0,7);
-    if ((loan.paidMonths||[]).includes(monthKey)) { showToast("Already paid this month!"); return; }
-    if ((loan.paidMonths||[]).length >= Number(loan.tenure)) { showToast("This loan is already fully repaid."); return; }
-    const def = (banks||[]).find(b=>b.isDefault) || (banks||[])[0];
-    const src = source === "cash" ? "cash" : (def ? `bank:${def.id}` : "cash");
-    setEmis(prev => prev.map(e => e.id!==loan.id?e:{ ...e, paidMonths:[...(e.paidMonths||[]),monthKey] }));
-    setExpenses(prev => [...prev, { id:uid(), amount:loan.emi, category:"Bills", note:`${loan.name} EMI`, date:today, paySource:src }]);
-    if (src === "cash") { if (setPot) setPot(p => deductPot(p, "cash", loan.emi)); }
-    else if (setBanks) setBanks(b => deductBank(b, src, loan.emi));
-    logDay(today);
-    showToast(`₹${loan.emi.toLocaleString()} EMI logged!`);
-  }
+  // The payment itself lives in App (payEmiLoan) so this button and the
+  // reminder banner can never drift apart again.
+  function payEmi(loan) { if (onPayEmi) onPayEmi(loan.id, "bank"); }
   function editEmi(loan) { setEditId(loan.id); setLoanName(loan.name); setPrincipal(loan.principal); setRate(loan.rate); setTenure(loan.tenure); setStartDate(loan.startDate); setDueDay(String(loan.dueDay||5)); setShowForm(true); }
 
   const totalEmi = emis.reduce((s,e) => s+e.emi, 0);
@@ -2015,7 +2250,7 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
         <div style={{ background:dark?"linear-gradient(135deg,#172554,#1e1b4b)":"linear-gradient(135deg,#eff6ff,#eef2ff)",border:dark?"1px solid #1e3a8a":"1px solid #bfdbfe",borderRadius:16,padding:16,marginBottom:12,display:"flex",justifyContent:"space-between",alignItems:"center" }}>
           <div>
             <p style={{ margin:0,fontSize:11,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.08em",color:dark?"#93c5fd":"#2563eb" }}>Total EMI / Month</p>
-            <p className={mny} style={{ margin:"4px 0 0",fontSize:28,fontWeight:800,fontFamily:"monospace",color:dark?"#93c5fd":"#1d4ed8",letterSpacing:"-1px" }}>₹{totalEmi.toLocaleString()}</p>
+            <p className={mny} style={{ margin:"4px 0 0",fontSize:28,fontWeight:800,fontFamily:"monospace",color:dark?"#93c5fd":"#1d4ed8",letterSpacing:"-1px" }}>₹{totalEmi.toLocaleString("en-IN")}</p>
           </div>
           <div style={{ fontSize:36 }}>🏦</div>
         </div>
@@ -2043,8 +2278,8 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
             {principal>0 && rate>=0 && tenure>0 && (
               <div style={{ background:dark?"#1f2937":"#f8fafc",borderRadius:10,padding:"10px 12px",marginBottom:8 }}>
                 <p style={{ margin:0,fontSize:12,color:textMute }}>Monthly EMI</p>
-                <p style={{ margin:"2px 0 0",fontSize:22,fontWeight:800,color:safeAccent,fontFamily:"monospace" }}>₹{Math.round(calcEMI(Number(principal),Number(rate),Math.min(Number(tenure),MAX_TENURE))).toLocaleString()}</p>
-                <p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>Total payable: ₹{Math.round(calcEMI(Number(principal),Number(rate),Math.min(Number(tenure),MAX_TENURE))*Math.min(Number(tenure),MAX_TENURE)).toLocaleString()}</p>
+                <p style={{ margin:"2px 0 0",fontSize:22,fontWeight:800,color:safeAccent,fontFamily:"monospace" }}>₹{Math.round(calcEMI(Number(principal),Number(rate),Math.min(Number(tenure),MAX_TENURE))).toLocaleString("en-IN")}</p>
+                <p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>Total payable: ₹{Math.round(calcEMI(Number(principal),Number(rate),Math.min(Number(tenure),MAX_TENURE))*Math.min(Number(tenure),MAX_TENURE)).toLocaleString("en-IN")}</p>
               </div>
             )}
             <div style={{ display:"flex",gap:8 }}><button onClick={saveEmi} style={{ ...btnPrimary,flex:1 }}>{editId?"Update":"Add Loan"}</button><button onClick={resetForm} style={btnSecondary}>Cancel</button></div>
@@ -2060,6 +2295,11 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
       {emis.map(loan => {
         const monthKey = today.slice(0,7);
         const paidThisMonth = (loan.paidMonths||[]).includes(monthKey);
+        const dueMonth = getEmiDueMonth(loan, today);
+        const behind = dueMonth < monthKey;            // an earlier month is still unpaid
+        const fullyPaid = (loan.paidMonths||[]).length >= Number(loan.tenure);
+        const canPay = !fullyPaid && dueMonth <= monthKey;
+        const dueLabel = (() => { const [yy,mm] = dueMonth.split("-"); return `${MONTH_LABELS[Number(mm)-1]} ${yy}`; })();
         const paidCount = (loan.paidMonths||[]).length;
         const remaining = loan.tenure - paidCount;
         const paidPct = Math.round((paidCount/loan.tenure)*100);
@@ -2071,11 +2311,13 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
               <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8 }}>
                 <div>
                   <p style={{ margin:0,fontSize:15,fontWeight:700,color:textMain }}>{loan.name}</p>
-                  <p className={mny} style={{ margin:"2px 0 0",fontSize:12,color:textMute }}>₹{loan.principal.toLocaleString()} · {loan.rate}% · {loan.tenure}mo</p>
+                  <p className={mny} style={{ margin:"2px 0 0",fontSize:12,color:textMute }}>₹{loan.principal.toLocaleString("en-IN")} · {loan.rate}% · {loan.tenure}mo</p>
                 </div>
                 <div style={{ textAlign:"right" }}>
-                  <p className={mny} style={{ margin:0,fontSize:20,fontWeight:800,color:safeAccent,fontFamily:"monospace" }}>₹{loan.emi.toLocaleString()}<span style={{ fontSize:11,color:textMute,fontWeight:400 }}>/mo</span></p>
-                  {paidThisMonth && <span style={{ fontSize:11,color:"#16a34a",fontWeight:600 }}>✓ Paid this month</span>}
+                  <p className={mny} style={{ margin:0,fontSize:20,fontWeight:800,color:safeAccent,fontFamily:"monospace" }}>₹{loan.emi.toLocaleString("en-IN")}<span style={{ fontSize:11,color:textMute,fontWeight:400 }}>/mo</span></p>
+                  {paidThisMonth && !behind && <span style={{ fontSize:11,color:"#16a34a",fontWeight:600 }}>✓ Paid this month</span>}
+                  {behind && <span style={{ fontSize:11,color:"#dc2626",fontWeight:700,display:"block" }}>{dueLabel} EMI unpaid</span>}
+                  {fullyPaid && <span style={{ fontSize:11,color:"#16a34a",fontWeight:700,display:"block" }}>🎉 Fully repaid</span>}
                 </div>
               </div>
               <div style={{ marginBottom:8 }}>
@@ -2085,17 +2327,37 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
                 <div style={{ height:6,borderRadius:99,background:dark?"#1f2937":"#f3f4f6",overflow:"hidden" }}>
                   <div style={{ height:6,borderRadius:99,width:`${paidPct}%`,background:"linear-gradient(to right,#6366f1,#8b5cf6)",transition:"width 0.5s" }}/>
                 </div>
-                <p className={mny} style={{ margin:"3px 0 0",fontSize:11,color:textMute }}>{paidPct}% complete · ₹{Math.round(loan.emi*remaining).toLocaleString()} outstanding</p>
+                <p className={mny} style={{ margin:"3px 0 0",fontSize:11,color:textMute }}>{paidPct}% complete · ₹{Math.round(loan.emi*remaining).toLocaleString("en-IN")} outstanding</p>
               </div>
               <div style={{ display:"flex",gap:6,flexWrap:"wrap" }}>
-                {!paidThisMonth && <button onClick={() => payEmi(loan)} style={{ ...btnPrimary,fontSize:12,padding:"6px 14px",background:"#16a34a" }}>Pay ₹{loan.emi.toLocaleString()} Now</button>}
-                <button onClick={() => setExpandedId(isExpanded?null:loan.id)} style={{ ...btnSecondary,fontSize:12,padding:"6px 12px" }}>{isExpanded?"Hide":"View"} Schedule</button>
-                <button onClick={() => editEmi(loan)} style={btnDanger}><EditIcon/></button>
-                <button onClick={() => deleteEmi(loan.id)} style={btnDanger}><TrashIcon/></button>
+                {canPay && <button onClick={() => payEmi(loan)} style={{ ...btnPrimary,fontSize:12,padding:"6px 14px",background:behind?"#dc2626":"#16a34a" }}>{behind ? `Pay ${dueLabel} EMI` : `Pay ₹${loan.emi.toLocaleString("en-IN")} Now`}</button>}
+                {canPay && onMarkPaid && <button onClick={() => onMarkPaid(loan.id)} style={{ ...btnSecondary,fontSize:12,padding:"6px 12px" }} title="Record an EMI you already paid outside the app" aria-label="Record an EMI you already paid outside the app">Already paid</button>}
+                <button onClick={() => { setExpandedId(isExpanded?null:loan.id); setPrepay(""); }} style={{ ...btnSecondary,fontSize:12,padding:"6px 12px" }}>{isExpanded?"Hide":"View"} Schedule</button>
+                <button onClick={() => editEmi(loan)} style={btnDanger} aria-label="Edit"><EditIcon/></button>
+                <button onClick={() => deleteEmi(loan.id)} style={btnDanger} aria-label="Delete"><TrashIcon/></button>
               </div>
             </div>
             {isExpanded && (
               <div style={{ borderTop:`1px solid ${border}`,overflowX:"auto" }}>
+                {(() => {
+                  const imp = isValidAmount(prepay) ? prepaymentImpact(loan, Number(prepay)) : null;
+                  return (
+                    <div style={{ padding:"12px 16px",borderBottom:`1px solid ${border}`,background:dark?"#111827":"#f8fafc" }}>
+                      <p style={{ margin:"0 0 6px",fontSize:12,fontWeight:700,color:textMain }}>Prepayment calculator</p>
+                      <input type="number" inputMode="decimal" value={prepay} onChange={e => setPrepay(e.target.value)} placeholder="Lump sum to prepay ₹" style={{ ...inputStyle,marginBottom:6 }}/>
+                      {imp ? (
+                        <div className={mny} style={{ fontSize:12,color:textMute,lineHeight:1.7 }}>
+                          <div>Outstanding principal: <strong style={{ color:textMain }}>₹{imp.outstanding.toLocaleString("en-IN")}</strong> · {imp.remaining} EMIs left</div>
+                          <div>Keep the EMI → finish <strong style={{ color:"#16a34a" }}>{imp.monthsSaved} month{imp.monthsSaved===1?"":"s"} sooner</strong>, saving about <strong style={{ color:"#16a34a" }}>₹{imp.interestSaved.toLocaleString("en-IN")}</strong> interest</div>
+                          {imp.newEmi > 0 && <div>Keep the tenure → EMI drops to <strong style={{ color:textMain }}>₹{imp.newEmi.toLocaleString("en-IN")}</strong> (from ₹{loan.emi.toLocaleString("en-IN")})</div>}
+                          {imp.prepay < Number(prepay) && <div style={{ color:"#f59e0b" }}>Capped at the outstanding principal.</div>}
+                        </div>
+                      ) : (
+                        <p className={mny} style={{ margin:0,fontSize:12,color:textMute }}>Outstanding principal: ₹{emiOutstanding(loan).toLocaleString("en-IN")} · enter an amount to see the savings.</p>
+                      )}
+                    </div>
+                  );
+                })()}
                 <table style={{ width:"100%",borderCollapse:"collapse",fontSize:12 }}>
                   <thead>
                     <tr style={{ background:dark?"#1f2937":"#f8fafc" }}>
@@ -2115,16 +2377,839 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
                       return (
                         <tr key={row.month} style={{ borderTop:`1px solid ${border}`,background:paid?(dark?"rgba(22,163,74,0.08)":"rgba(22,163,74,0.05)"):"transparent" }}>
                           <td style={{ padding:"5px 10px",color:paid?"#16a34a":textMute,fontWeight:paid?700:400 }}>{row.month}{paid?" ✓":""}</td>
-                          <td style={{ padding:"5px 10px",textAlign:"right",fontFamily:"monospace",color:textMain }}>₹{row.emi.toLocaleString()}</td>
-                          <td style={{ padding:"5px 10px",textAlign:"right",fontFamily:"monospace",color:safeAccent }}>₹{row.principal.toLocaleString()}</td>
-                          <td style={{ padding:"5px 10px",textAlign:"right",fontFamily:"monospace",color:"#ef4444" }}>₹{row.interest.toLocaleString()}</td>
-                          <td style={{ padding:"5px 10px",textAlign:"right",fontFamily:"monospace",color:textMute }}>₹{row.balance.toLocaleString()}</td>
+                          <td style={{ padding:"5px 10px",textAlign:"right",fontFamily:"monospace",color:textMain }}>₹{row.emi.toLocaleString("en-IN")}</td>
+                          <td style={{ padding:"5px 10px",textAlign:"right",fontFamily:"monospace",color:safeAccent }}>₹{row.principal.toLocaleString("en-IN")}</td>
+                          <td style={{ padding:"5px 10px",textAlign:"right",fontFamily:"monospace",color:"#ef4444" }}>₹{row.interest.toLocaleString("en-IN")}</td>
+                          <td style={{ padding:"5px 10px",textAlign:"right",fontFamily:"monospace",color:textMute }}>₹{row.balance.toLocaleString("en-IN")}</td>
                         </tr>
                       );
                     })}
                     {amortization.length>24 && <tr><td colSpan={5} style={{ padding:"6px 10px",textAlign:"center",color:textMute,fontSize:11 }}>Showing first 24 of {amortization.length} months</td></tr>}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// MONTHLY REPORT
+// ════════════════════════════════════════════════════════════════════════════
+// Collapsible summary for the month picked in the Expenses tab: income that
+// actually came in, spend (budget-excluded categories left out), what's left,
+// change vs the previous month, top categories, top notes, and a CSV export.
+function MonthlyReport({ month, expenses, pot, banks, cards, excludedCats, getCatAccent, getCatStyle, open, setOpen,
+  dark, cardBg, border, textMain, textMute, isRetro, mny, showToast, accent }) {
+  const { border: cardBorder, shadow: cardShadow, radius: R_card } = cardChrome(isRetro, border);
+
+  const data = useMemo(() => {
+    if (!month || month === "all") return null;
+    const [y, m] = month.split("-").map(Number);
+    const prevKey = ym(new Date(y, m - 2, 1));
+    const inMonth = expenses.filter(e => e.date.startsWith(month));
+    const counted = inMonth.filter(e => !excludedCats.includes(e.category));
+    const spent = counted.reduce((s, e) => s + e.amount, 0);
+    const prevSpent = expenses
+      .filter(e => e.date.startsWith(prevKey) && !excludedCats.includes(e.category))
+      .reduce((s, e) => s + e.amount, 0);
+    // Income actually received that month: incomes credited for it + extras dated in it.
+    const incomeReceived =
+      (pot.incomes || []).filter(i => (i.creditedMonths || []).includes(month)).reduce((s, i) => s + (Number(i.amount) || 0), 0) +
+      (pot.extras || []).filter(x => x.date.startsWith(month)).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    const byCat = {};
+    counted.forEach(e => { byCat[e.category] = (byCat[e.category] || 0) + e.amount; });
+    const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const byNote = {};
+    counted.forEach(e => {
+      const label = (e.note || "").trim();
+      if (!label) return;
+      const key = label.toLowerCase();
+      if (!byNote[key]) byNote[key] = { label, total: 0, count: 0 };
+      byNote[key].total += e.amount; byNote[key].count += 1;
+    });
+    const notes = Object.values(byNote).sort((a, b) => b.total - a.total).slice(0, 5);
+    const biggest = counted.reduce((b, e) => (!b || e.amount > b.amount ? e : b), null);
+    // Daily totals for the calendar.
+    const dim = new Date(y, m, 0).getDate();
+    const daily = Array(dim).fill(0);
+    counted.forEach(e => { const d = Number(e.date.slice(8, 10)); if (d >= 1 && d <= dim) daily[d - 1] += e.amount; });
+    const dailyMax = Math.max(1, ...daily);
+    const firstDow = new Date(y, m - 1, 1).getDay();
+    // Six-month trend for this month's top 3 categories.
+    const trendKeys = Array.from({ length: 6 }, (_, i) => ym(new Date(y, m - 1 - (5 - i), 1)));
+    const trendCats = cats.slice(0, 3).map(c => c[0]);
+    const trendValues = {};
+    trendCats.forEach(c => { trendValues[c] = trendKeys.map(k => expenses.filter(e => e.category === c && e.date.startsWith(k)).reduce((s, e) => s + e.amount, 0)); });
+    const trend = { cats: trendCats, labels: trendKeys.map(k => MONTH_LABELS[Number(k.slice(5, 7)) - 1]), values: trendValues };
+    return { y, m, spent, prevSpent, incomeReceived, cats, notes, biggest, inMonth, count: counted.length, daily, dailyMax, firstDow, trend };
+  }, [month, expenses, pot.incomes, pot.extras, excludedCats]);
+
+  if (!data) return null;
+  const label = `${MONTH_LABELS[data.m - 1]} ${data.y}`;
+  const change = data.prevSpent > 0 ? Math.round(((data.spent - data.prevSpent) / data.prevSpent) * 100) : null;
+  const left = data.incomeReceived - data.spent;
+  const maxCat = data.cats.length ? data.cats[0][1] : 1;
+
+  function payLabel(src) {
+    if (src === "cash") return "Cash";
+    if (isCardSource(src)) return (cards || []).find(c => `card:${c.id}` === src)?.name || "Card";
+    return (banks || []).find(b => `bank:${b.id}` === src)?.name || "Bank";
+  }
+  function exportCsv() {
+    // Leading = + - @ would be run as a formula by Excel/Sheets.
+    const esc = v => {
+      let s = String(v ?? "");
+      if (/^[=+\-@]/.test(s)) s = "'" + s;
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const rows = [["Date", "Category", "Amount (INR)", "Note", "Paid from", "Trip", "Foreign currency", "Foreign amount"]];
+    [...data.inMonth].sort((a, b) => a.date.localeCompare(b.date)).forEach(e => rows.push([
+      e.date, e.category, e.amount, e.note || "", payLabel(e.paySource), e.trip || "", e.fxCurrency || "", e.fxCurrency ? e.fxAmount : "",
+    ]));
+    try {
+      const csv = "\uFEFF" + rows.map(r => r.map(esc).join(",")).join("\n");
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = `myspendr-${month}.csv`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast("CSV downloaded!");
+    } catch (e) {
+      showToast("Couldn't create the CSV.");
+    }
+  }
+
+  const tile = { background: isRetro ? cardBg : (dark ? "#1f2937" : "#f8fafc"), border: isRetro ? cardBorder : "none", borderRadius: isRetro ? 0 : 10, padding: "8px 10px", minWidth: 0 };
+
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <button onClick={() => setOpen(o => !o)}
+        style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", background: cardBg, border: cardBorder, borderRadius: R_card === 0 ? 0 : (open ? "16px 16px 0 0" : 16), boxShadow: open ? "none" : cardShadow, padding: "10px 14px", cursor: "pointer" }}>
+        <span style={{ fontSize: 13, fontWeight: 600, color: textMain }}>📊 {label} report</span>
+        <div style={{ transform: open ? "rotate(180deg)" : "rotate(0deg)", transition: "transform 0.2s" }}><ChevDown color={textMute} /></div>
+      </button>
+      {open && (
+        <div style={{ background: cardBg, border: cardBorder, borderTop: "none", borderRadius: R_card === 0 ? 0 : "0 0 16px 16px", padding: "12px 14px 14px", boxShadow: cardShadow }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
+            <div style={tile}>
+              <p style={{ margin: 0, fontSize: 10, color: textMute }}>Income in</p>
+              <p className={mny} style={{ margin: "2px 0 0", fontSize: 15, fontWeight: 800, fontFamily: "'DM Mono',monospace", color: "#16a34a" }}>₹{data.incomeReceived.toLocaleString("en-IN")}</p>
+            </div>
+            <div style={tile}>
+              <p style={{ margin: 0, fontSize: 10, color: textMute }}>Spent</p>
+              <p className={mny} style={{ margin: "2px 0 0", fontSize: 15, fontWeight: 800, fontFamily: "'DM Mono',monospace", color: "#ef4444" }}>₹{data.spent.toLocaleString("en-IN")}</p>
+            </div>
+            <div style={tile}>
+              <p style={{ margin: 0, fontSize: 10, color: textMute }}>Left over</p>
+              <p className={mny} style={{ margin: "2px 0 0", fontSize: 15, fontWeight: 800, fontFamily: "'DM Mono',monospace", color: left >= 0 ? textMain : "#ef4444" }}>{left < 0 ? "-" : ""}₹{Math.abs(left).toLocaleString("en-IN")}</p>
+            </div>
+          </div>
+          <p style={{ margin: "0 0 12px", fontSize: 11, color: textMute }}>
+            {data.count} expense{data.count !== 1 ? "s" : ""}
+            {change !== null && <> · <span style={{ fontWeight: 700, color: change > 0 ? "#ef4444" : "#16a34a" }}>{change > 0 ? "+" : ""}{change}%</span> vs {MONTH_LABELS[(data.m + 10) % 12]}</>}
+            {excludedCats.length > 0 && <> · excludes {excludedCats.join(", ")}</>}
+          </p>
+
+          {data.cats.length > 0 && (
+            <div style={{ marginBottom: 12 }}>
+              <p style={{ margin: "0 0 6px", fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: textMute }}>Top categories</p>
+              {data.cats.map(([name, total]) => (
+                <div key={name} style={{ marginBottom: 6 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 3 }}>
+                    <span style={{ ...getCatStyle(name), padding: "1px 8px", borderRadius: 99, fontSize: 11, fontWeight: 600 }}>{name}</span>
+                    <span className={mny} style={{ fontWeight: 700, color: textMain, fontFamily: "'DM Mono',monospace" }}>₹{total.toLocaleString("en-IN")} <span style={{ color: textMute, fontWeight: 500 }}>· {data.spent > 0 ? Math.round((total / data.spent) * 100) : 0}%</span></span>
+                  </div>
+                  <div style={{ height: 5, borderRadius: 99, background: dark ? "#1f2937" : "#f3f4f6", overflow: "hidden" }}>
+                    <div style={{ height: "100%", width: `${Math.round((total / maxCat) * 100)}%`, background: getCatAccent(name) }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {data.notes.length > 0 && (
+            <div style={{ marginBottom: 12 }}>
+              <p style={{ margin: "0 0 6px", fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: textMute }}>Top places / notes</p>
+              {data.notes.map(n => (
+                <div key={n.label} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, padding: "3px 0", gap: 8 }}>
+                  <span style={{ color: textMain, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{n.label} <span style={{ color: textMute }}>×{n.count}</span></span>
+                  <span className={mny} style={{ fontWeight: 700, color: textMain, fontFamily: "'DM Mono',monospace", flexShrink: 0 }}>₹{n.total.toLocaleString("en-IN")}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div style={{ marginBottom: 12 }}>
+            <p style={{ margin: "0 0 6px", fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: textMute }}>Daily spending</p>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 3 }}>
+              {["S","M","T","W","T","F","S"].map((d, i) => <span key={"h" + i} style={{ fontSize: 10, color: textMute, textAlign: "center" }}>{d}</span>)}
+              {Array.from({ length: data.firstDow }, (_, i) => <span key={"b" + i}/>)}
+              {data.daily.map((v, i) => {
+                const lvl = v <= 0 ? 0 : Math.ceil((v / data.dailyMax) * 4);
+                return (
+                  <div key={i} title={`${i + 1} ${MONTH_LABELS[data.m - 1]}: ₹${v.toLocaleString("en-IN")}`}
+                    style={{ aspectRatio: "1 / 1", borderRadius: isRetro ? 0 : 4, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10,
+                      background: lvl === 0 ? (dark ? "#1f2937" : "#f3f4f6") : accent, opacity: lvl === 0 ? 1 : 0.3 + lvl * 0.175,
+                      color: lvl >= 3 ? "#fff" : textMute }}>{i + 1}</div>
+                );
+              })}
+            </div>
+          </div>
+
+          {data.trend.cats.length > 0 && (
+            <div style={{ marginBottom: 12 }}>
+              <p style={{ margin: "0 0 6px", fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: textMute }}>6-month trend</p>
+              {data.trend.cats.map(cat => {
+                const vals = data.trend.values[cat]; const mx = Math.max(1, ...vals);
+                return (
+                  <div key={cat} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                    <span style={{ width: 84, fontSize: 11, color: textMain, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{cat}</span>
+                    <div style={{ flex: 1, display: "flex", alignItems: "flex-end", gap: 3, height: 28 }}>
+                      {vals.map((v, i) => (
+                        <div key={i} title={`${data.trend.labels[i]}: ₹${v.toLocaleString("en-IN")}`}
+                          style={{ flex: 1, height: `${Math.max(6, Math.round((v / mx) * 100))}%`, background: getCatAccent(cat), opacity: i === vals.length - 1 ? 1 : 0.45, borderRadius: isRetro ? 0 : 2 }}/>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+              <div style={{ display: "flex", gap: 3, marginLeft: 92 }}>
+                {data.trend.labels.map((l, i) => <span key={i} style={{ flex: 1, fontSize: 10, color: textMute, textAlign: "center" }}>{l}</span>)}
+              </div>
+            </div>
+          )}
+
+          {data.biggest && (
+            <p className={mny} style={{ margin: "0 0 12px", fontSize: 12, color: textMute }}>
+              Biggest spend: <strong style={{ color: textMain }}>₹{data.biggest.amount.toLocaleString("en-IN")}</strong> · {data.biggest.category}{data.biggest.note ? ` · ${data.biggest.note}` : ""} · {formatDate(data.biggest.date)}
+            </p>
+          )}
+
+          <button onClick={exportCsv} disabled={data.inMonth.length === 0}
+            style={{ width: "100%", padding: "9px 12px", borderRadius: isRetro ? 0 : 10, border: cardBorder, background: "none", cursor: data.inMonth.length ? "pointer" : "default", color: data.inMonth.length ? textMain : textMute, fontSize: 13, fontWeight: 600 }}>
+            ⬇ Export {label} as CSV
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// BANK STATEMENT IMPORT (CSV)
+// ════════════════════════════════════════════════════════════════════════════
+// Reads the CSV most Indian banks export (HDFC, SBI, ICICI, Axis, Kotak…),
+// finds the date / description / debit / credit columns, guesses a category
+// for each spend and lets you review everything before anything is saved.
+function parseCSV(text) {
+  const t = String(text || "").replace(/^\uFEFF/, "");
+  const sample = t.split(/\r?\n/).slice(0, 20).join("\n");
+  const count = d => sample.split(d).length - 1;
+  const delim = [",", ";", "\t", "|"].reduce((best, d) => (count(d) > count(best) ? d : best), ",");
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (quoted) {
+      if (c === '"') { if (t[i + 1] === '"') { cell += '"'; i++; } else quoted = false; }
+      else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === delim) { row.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && t[i + 1] === "\n") i++;
+      row.push(cell); rows.push(row); row = []; cell = "";
+    } else cell += c;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(c => String(c).trim() !== ""));
+}
+
+const MONTHS_IDX = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, sept:8, oct:9, nov:10, dec:11 };
+// Indian banks write dd/mm/yyyy; also handles yyyy-mm-dd, 05-Dec-26,
+// 05 Dec 2026, Dec 05, 2026, and swaps US-style mm/dd when it's unambiguous.
+function parseStatementDate(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  const full = y => (y < 100 ? 2000 + y : y);
+  const make = (y, mo, d) => {
+    if (!(mo >= 0 && mo <= 11) || y < 1990 || y > 2100 || !(d >= 1 && d <= daysInMonth(y, mo))) return null;
+    return `${y}-${String(mo + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  };
+  const monthOf = w => { const k = w.toLowerCase(); return MONTHS_IDX[k.slice(0, 4)] ?? MONTHS_IDX[k.slice(0, 3)]; };
+  let m;
+  if ((m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/))) return make(+m[1], +m[2] - 1, +m[3]);
+  if ((m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})\b/))) {
+    let d = +m[1], mo = +m[2];
+    if (mo > 12 && d <= 12) [d, mo] = [mo, d];
+    return make(full(+m[3]), mo - 1, d);
+  }
+  if ((m = s.match(/^(\d{1,2})[-/ ]?([A-Za-z]{3,9})[-/ ,]*(\d{2,4})/))) {
+    const mo = monthOf(m[2]);
+    return mo == null ? null : make(full(+m[3]), mo, +m[1]);
+  }
+  if ((m = s.match(/^([A-Za-z]{3,9})[ -](\d{1,2}),?[ -](\d{4})/))) {
+    const mo = monthOf(m[1]);
+    return mo == null ? null : make(+m[3], mo, +m[2]);
+  }
+  return null;
+}
+// "1,234.50", "(1,234.50)", "-1234.5", "1,234.50 Dr" → number + Dr/Cr hint.
+function parseStatementAmount(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return { value: 0, hint: "" };
+  const hint = /\bdr\.?$/i.test(s) ? "dr" : /\bcr\.?$/i.test(s) ? "cr" : "";
+  const neg = /^\(.*\)$/.test(s) || /^-/.test(s) || /-$/.test(s);
+  const v = parseFloat(s.replace(/[^\d.]/g, ""));
+  return { value: Number.isFinite(v) ? (neg ? -v : v) : 0, hint };
+}
+function detectStatementColumns(rows) {
+  for (let i = 0; i < Math.min(rows.length, 30); i++) {
+    const r = rows[i].map(c => String(c).trim().toLowerCase());
+    const find = (re, skip = []) => r.findIndex((c, j) => !skip.includes(j) && re.test(c));
+    const date = find(/date|\bdt\b/);
+    const desc = find(/narration|description|particular|remark|details|merchant|payee/);
+    if (date === -1 || desc === -1) continue;
+    const type = find(/^(dr\s*\/\s*cr|cr\s*\/\s*dr|type|txn type|debit\s*\/\s*credit)$/);
+    const skip = type >= 0 ? [type] : [];
+    const debit = find(/withdrawal|debit|^dr\.?$|paid out|money out/, skip);
+    const credit = find(/deposit|credit|^cr\.?$|paid in|money in/, skip);
+    const amount = debit === -1 && credit === -1 ? find(/amount|amt/, skip) : -1;
+    return { header: i, date, desc, debit, credit, amount, type };
+  }
+  return null;
+}
+function statementTransactions(rows, map, flip) {
+  const out = [];
+  for (let i = map.header + 1; i < rows.length; i++) {
+    const r = rows[i];
+    const date = parseStatementDate(r[map.date]);
+    if (!date) continue;                       // skips footers, totals and blank lines
+    const desc = String(r[map.desc] ?? "").trim().replace(/\s+/g, " ");
+    let debit = 0, credit = 0;
+    if (map.debit >= 0 || map.credit >= 0) {
+      if (map.debit >= 0) debit = Math.abs(parseStatementAmount(r[map.debit]).value);
+      if (map.credit >= 0) credit = Math.abs(parseStatementAmount(r[map.credit]).value);
+    } else if (map.amount >= 0) {
+      const a = parseStatementAmount(r[map.amount]);
+      const type = map.type >= 0 ? String(r[map.type] || "").toLowerCase() : "";
+      const isCr = /cr|credit|deposit/.test(type) || a.hint === "cr";
+      const isDr = /dr|debit|withdraw/.test(type) || a.hint === "dr";
+      if (isCr && !isDr) credit = Math.abs(a.value);
+      else if (isDr) debit = Math.abs(a.value);
+      else if (a.value < 0) debit = -a.value;   // most exports show spends as negative
+      else credit = a.value;
+      if (flip && !isCr && !isDr) { const t = debit; debit = credit; credit = t; }
+    }
+    if (debit > 0 || credit > 0) out.push({ date, desc, debit: round2(debit), credit: round2(credit) });
+  }
+  return out;
+}
+function normNote(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim(); }
+// Category guess: same note seen before → that category; else merchant keywords.
+function guessCategory(desc, categories, history) {
+  const names = categories.map(c => c.name);
+  const n = normNote(desc);
+  if (history[n] && names.includes(history[n])) return history[n];
+  for (const h of CATEGORY_HINTS) {
+    if (h.words.some(w => n.includes(w))) {
+      const match = categories.find(c => c.name.toLowerCase() === h.cat.toLowerCase());
+      if (match) return match.name;
+    }
+  }
+  return names.includes("Others") ? "Others" : (names[0] || "Others");
+}
+
+function StatementImport({ categories, expenses, banks, cards, onImport, onClose, dark, cardBg, border, textMain, textMute, subbg, inputBg, inputBorder, accent, isRetro }) {
+  const ink = dark ? RETRO_THEME_DARK.border : RETRO_THEME.border;
+  const inputStyle = { background:inputBg,border:isRetro?`2.5px solid ${inputBorder}`:`1px solid ${inputBorder}`,color:textMain,borderRadius:isRetro?0:10,padding:"8px 10px",fontSize:13,outline:"none",width:"100%",boxSizing:"border-box" };
+  const btnPrimary = { background:accent,color:isRetro?ink:"#fff",border:isRetro?`2.5px solid ${ink}`:"none",borderRadius:isRetro?0:12,padding:"10px 16px",fontSize:14,fontWeight:700,cursor:"pointer" };
+  const btnSecondary = { background:isRetro?cardBg:(dark?"#374151":"#f3f4f6"),color:textMain,border:isRetro?`2px solid ${ink}`:"none",borderRadius:isRetro?0:10,padding:"6px 10px",fontSize:12,fontWeight:600,cursor:"pointer" };
+
+  const defaultSrc = (() => { const d = banks.find(b => b.isDefault) || banks[0]; return d ? `bank:${d.id}` : "cash"; })();
+  const [rows, setRows] = useState(null);
+  const [fileName, setFileName] = useState("");
+  const [map, setMap] = useState(null);
+  const [flip, setFlip] = useState(false);
+  const [picks, setPicks] = useState({});
+  const [src, setSrc] = useState(defaultSrc);
+  const [adjust, setAdjust] = useState(false);
+  const [error, setError] = useState("");
+  const fileRef = useRef(null);
+
+  const history = useMemo(() => {
+    const m = {};
+    expenses.forEach(e => { const k = normNote(e.note); if (k) m[k] = e.category; });
+    return m;
+  }, [expenses]);
+
+  function handleFile(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    if (f.size > 5 * 1024 * 1024) { setError("That file is too large (max 5 MB)."); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const parsed = parseCSV(reader.result);
+      if (parsed.length < 2) { setError("No rows found in that file. Export the statement as CSV and try again."); return; }
+      setRows(parsed);
+      setMap(detectStatementColumns(parsed) || { header:0, date:-1, desc:-1, debit:-1, credit:-1, amount:-1, type:-1 });
+      setFileName(f.name); setPicks({}); setError("");
+    };
+    reader.onerror = () => setError("Couldn't read that file.");
+    reader.readAsText(f);
+  }
+
+  const txns = useMemo(() => (rows && map && map.date >= 0 && map.desc >= 0 ? statementTransactions(rows, map, flip) : []), [rows, map, flip]);
+  const spends = useMemo(() => txns.filter(t => t.debit > 0).map((t, idx) => ({
+    ...t, idx,
+    dup: expenses.some(e => e.date === t.date && Math.abs(e.amount - t.debit) < 0.01),
+    guess: guessCategory(t.desc, categories, history),
+  })), [txns, expenses, categories, history]);
+  const creditCount = txns.filter(t => t.credit > 0).length;
+  const pickOf = d => picks[d.idx] || { on: !d.dup, category: d.guess };
+  const selected = spends.filter(d => pickOf(d).on);
+  const total = round2(selected.reduce((s, d) => s + d.debit, 0));
+  const setPick = (d, patch) => setPicks(p => ({ ...p, [d.idx]: { ...pickOf(d), ...patch } }));
+  const setAll = on => { const n = {}; spends.forEach(d => { n[d.idx] = { ...pickOf(d), on }; }); setPicks(n); };
+  const amountOnly = map && map.debit < 0 && map.credit < 0 && map.amount >= 0 && map.type < 0;
+
+  const header = rows && map ? (rows[map.header] || []) : [];
+  const colSelect = (key, label, optional) => (
+    <label style={{ display:"flex",flexDirection:"column",gap:3,fontSize:11,fontWeight:600,color:textMute }}>
+      {label}
+      <select value={map[key]} onChange={e => setMap(m => ({ ...m, [key]: Number(e.target.value) }))} style={{ ...inputStyle,padding:"5px 6px",fontSize:12 }}>
+        <option value={-1}>{optional ? "— none —" : "— pick a column —"}</option>
+        {header.map((h, i) => <option key={i} value={i}>{String(h).trim() || `Column ${i + 1}`}</option>)}
+      </select>
+    </label>
+  );
+  const sources = [
+    ...banks.map(b => ({ id:`bank:${b.id}`, label:b.name })),
+    { id:"cash", label:"Cash" },
+    ...(cards || []).map(c => ({ id:`card:${c.id}`, label:`${c.name} (card)` })),
+  ];
+
+  return (
+    <>
+      <div onClick={onClose} style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:300 }}/>
+      <div role="dialog" aria-label="Import bank statement" style={{ position:"fixed",bottom:0,left:0,right:0,zIndex:301,background:cardBg,borderRadius:isRetro?0:"20px 20px 0 0",maxHeight:"90vh",maxWidth:640,margin:"0 auto",display:"flex",flexDirection:"column",boxShadow:"0 -8px 32px rgba(0,0,0,0.18)" }}>
+        <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"16px 20px 8px" }}>
+          <p style={{ margin:0,fontSize:16,fontWeight:700,color:textMain }}>Import bank statement</p>
+          <button onClick={onClose} aria-label="Close" style={{ ...btnSecondary,background:"none",border:`1px solid ${border}` }}>✕ Close</button>
+        </div>
+        <div style={{ overflowY:"auto",padding:"0 20px 20px" }}>
+          {!rows ? (
+            <>
+              <p style={{ margin:"0 0 12px",fontSize:12,color:textMute,lineHeight:1.6 }}>
+                Download your statement from net banking as <strong>CSV</strong> (Excel/PDF won't work — most banks offer CSV next to them), then pick it here. Nothing is saved until you review and confirm.
+              </p>
+              <button onClick={() => fileRef.current?.click()} style={{ ...btnPrimary,width:"100%" }}>Choose CSV file</button>
+              <input ref={fileRef} type="file" accept=".csv,text/csv,text/plain" onChange={handleFile} style={{ display:"none" }}/>
+            </>
+          ) : (
+            <>
+              <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:10 }}>
+                <span style={{ flex:1,fontSize:12,color:textMute,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>📄 {fileName}</span>
+                <button onClick={() => { setRows(null); setMap(null); }} style={btnSecondary}>Change file</button>
+              </div>
+              <p style={{ margin:"0 0 6px",fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",color:textMute }}>Columns</p>
+              <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:10 }}>
+                {colSelect("date", "Date")}
+                {colSelect("desc", "Description")}
+                {colSelect("debit", "Withdrawal / Debit", true)}
+                {colSelect("credit", "Deposit / Credit", true)}
+                {colSelect("amount", "Single amount column", true)}
+                {colSelect("type", "Dr/Cr column", true)}
+              </div>
+              {(map.date < 0 || map.desc < 0) && <p style={{ margin:"0 0 10px",fontSize:12,color:"#ef4444" }}>Pick the Date and Description columns above.</p>}
+              {amountOnly && (
+                <label style={{ display:"flex",alignItems:"center",gap:8,fontSize:12,color:textMain,marginBottom:10 }}>
+                  <input type="checkbox" checked={flip} onChange={e => setFlip(e.target.checked)}/>
+                  Positive amounts are spends (common in credit card exports)
+                </label>
+              )}
+              {spends.length > 0 && (
+                <>
+                  <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:6 }}>
+                    <span style={{ flex:1,fontSize:12,color:textMain }}>
+                      <strong>{selected.length}</strong> of {spends.length} spends selected · ₹{total.toLocaleString("en-IN")}
+                      {creditCount > 0 && <span style={{ color:textMute }}> · {creditCount} credits skipped</span>}
+                    </span>
+                    <button onClick={() => setAll(true)} style={btnSecondary}>All</button>
+                    <button onClick={() => setAll(false)} style={btnSecondary}>None</button>
+                  </div>
+                  <div style={{ border:`1px solid ${border}`,borderRadius:isRetro?0:10,marginBottom:12,maxHeight:"38vh",overflowY:"auto" }}>
+                    {spends.slice(0, 400).map((d, i) => {
+                      const p = pickOf(d);
+                      return (
+                        <div key={d.idx} style={{ display:"flex",alignItems:"center",gap:8,padding:"7px 10px",borderTop:i===0?"none":`1px solid ${border}`,opacity:p.on?1:0.5,background:d.dup?(dark?"rgba(245,158,11,0.07)":"#fffbeb"):"transparent" }}>
+                          <input type="checkbox" checked={p.on} onChange={e => setPick(d, { on: e.target.checked })} aria-label={`Include ${d.desc}`}/>
+                          <div style={{ flex:1,minWidth:0 }}>
+                            <p style={{ margin:0,fontSize:12,color:textMain,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{d.desc || "—"}</p>
+                            <p style={{ margin:0,fontSize:11,color:textMute }}>{formatDate(d.date)}{d.dup ? " · possible duplicate" : ""}</p>
+                          </div>
+                          <select value={p.category} onChange={e => setPick(d, { category: e.target.value })} aria-label="Category" style={{ ...inputStyle,width:110,padding:"4px 6px",fontSize:12 }}>
+                            {categories.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
+                          </select>
+                          <span style={{ fontSize:12,fontWeight:700,fontFamily:"'DM Mono',monospace",color:textMain,minWidth:64,textAlign:"right" }}>₹{d.debit.toLocaleString("en-IN")}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {spends.length > 400 && <p style={{ margin:"-6px 0 10px",fontSize:11,color:textMute }}>Showing the first 400 rows; all selected rows are imported.</p>}
+                  <label style={{ display:"flex",flexDirection:"column",gap:3,fontSize:11,fontWeight:600,color:textMute,marginBottom:8 }}>
+                    These were paid from
+                    <select value={src} onChange={e => setSrc(e.target.value)} style={inputStyle}>
+                      {sources.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                  </label>
+                  <label style={{ display:"flex",alignItems:"flex-start",gap:8,fontSize:12,color:textMain,marginBottom:12,lineHeight:1.5 }}>
+                    <input type="checkbox" checked={adjust} onChange={e => setAdjust(e.target.checked)} style={{ marginTop:3 }}/>
+                    <span>Also deduct them from that balance<br/><span style={{ color:textMute,fontSize:11 }}>Leave off if the balance you entered in the app already matches your bank (it usually does).</span></span>
+                  </label>
+                  <button onClick={() => selected.length && onImport(selected.map(d => ({ date:d.date, amount:d.debit, note:d.desc.slice(0, 80), category:pickOf(d).category })), { paySource:src, adjustBalance:adjust })}
+                    disabled={!selected.length} style={{ ...btnPrimary,width:"100%",opacity:selected.length?1:0.5 }}>
+                    Import {selected.length} expense{selected.length === 1 ? "" : "s"}
+                  </button>
+                </>
+              )}
+              {map.date >= 0 && map.desc >= 0 && spends.length === 0 && (
+                <p style={{ margin:0,fontSize:12,color:textMute }}>No spends found with these columns. Check the Withdrawal/Debit column above.</p>
+              )}
+            </>
+          )}
+          {error && <p style={{ margin:"10px 0 0",fontSize:12,color:"#ef4444" }}>{error}</p>}
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// NET WORTH HISTORY
+// ════════════════════════════════════════════════════════════════════════════
+// One snapshot per month (the latest value seen that month), drawn as a line.
+function NetWorthHistory({ history, cardStyle, textMain, textMute, mny }) {
+  const keys = Object.keys(history || {}).filter(k => /^\d{4}-\d{2}$/.test(k)).sort().slice(-12);
+  if (keys.length < 2) return null;
+  const vals = keys.map(k => Number(history[k]) || 0);
+  const max = Math.max(...vals), min = Math.min(...vals);
+  const span = max - min || 1;
+  const W = 300, H = 80, pad = 6;
+  const pts = vals.map((v, i) => `${pad + (i * (W - 2 * pad)) / (vals.length - 1)},${pad + (H - 2 * pad) * (1 - (v - min) / span)}`);
+  const change = vals[vals.length - 1] - vals[vals.length - 2];
+  const lbl = k => `${MONTH_LABELS[Number(k.slice(5, 7)) - 1]} ${k.slice(2, 4)}`;
+  return (
+    <div style={cardStyle}>
+      <div style={{ display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:8,gap:8 }}>
+        <span style={{ fontSize:14,fontWeight:700,color:textMain }}>Net worth over time</span>
+        <span className={mny} style={{ fontSize:12,fontWeight:700,color:change >= 0 ? "#16a34a" : "#ef4444" }}>
+          {change >= 0 ? "+" : "-"}₹{Math.abs(change).toLocaleString("en-IN")} vs last month
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} preserveAspectRatio="none" role="img"
+        aria-label={`Net worth from ${lbl(keys[0])} to ${lbl(keys[keys.length - 1])}`}>
+        <polyline points={pts.join(" ")} fill="none" stroke="#7c3aed" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"/>
+      </svg>
+      <div style={{ display:"flex",justifyContent:"space-between",fontSize:10,color:textMute,marginTop:4 }}>
+        <span>{lbl(keys[0])}</span><span>{lbl(keys[keys.length - 1])}</span>
+      </div>
+      <p style={{ margin:"6px 0 0",fontSize:10,color:textMute }}>One point per month, recorded while you use the app.</p>
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// CREDIT CARDS TAB
+// ════════════════════════════════════════════════════════════════════════════
+// Lives under Bills next to Loans. Spending is logged as a normal expense with
+// the card picked as "Pay from"; this tab tracks what's owed, the due date,
+// and paying the bill in part or in full.
+function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBill, showToast, today,
+  dark, cardBg, border, textMute, textMain, subbg, inputBg, inputBorder, accent, isRetro, mny, focusCardId, clearFocus }) {
+  const { border: cardBorder, shadow: cardShadow, radius: R_card } = cardChrome(isRetro, border);
+  const safeAccent = accent || "#4f46e5";
+  const ink = dark ? RETRO_THEME_DARK.border : RETRO_THEME.border;
+  const inputStyle = { background:inputBg,border:isRetro?`2.5px solid ${inputBorder}`:`1px solid ${inputBorder}`,color:textMain,borderRadius:isRetro?0:12,padding:"8px 12px",fontSize:14,outline:"none",width:"100%",boxSizing:"border-box" };
+  const btnPrimary = { background:safeAccent,color:isRetro?ink:"#fff",border:isRetro?`2.5px solid ${ink}`:"none",borderRadius:isRetro?0:12,padding:"10px 16px",fontSize:14,fontWeight:isRetro?800:600,cursor:"pointer" };
+  const btnSecondary = { background:isRetro?cardBg:(dark?"#374151":"#f3f4f6"),color:isRetro?textMain:(dark?"#d1d5db":"#374151"),border:isRetro?`2px solid ${ink}`:"none",borderRadius:isRetro?0:12,padding:"8px 12px",fontSize:13,fontWeight:isRetro?700:500,cursor:"pointer" };
+  const btnIcon = { background:"none",border:"none",cursor:"pointer",color:textMute,padding:0,width:32,height:32,minWidth:32,minHeight:32,borderRadius:8,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 };
+
+  const [showForm, setShowForm] = useState(false);
+  const [editId, setEditId] = useState(null);
+  const [name, setName] = useState("");
+  const [limit, setLimit] = useState("");
+  const [opening, setOpening] = useState("");
+  const [billDay, setBillDay] = useState("1");
+  const [dueDay, setDueDay] = useState("20");
+  const [reward, setReward] = useState("");
+  const [payId, setPayId] = useState(null);
+  const [payAmt, setPayAmt] = useState("");
+  const [paySrc, setPaySrc] = useState("cash");
+  const [activityId, setActivityId] = useState(null);
+  const [deleteConfirm, setDeleteConfirm] = useState(null);
+
+  function defaultSrc() {
+    const d = (banks||[]).find(b => b.isDefault) || (banks||[])[0];
+    return d ? `bank:${d.id}` : "cash";
+  }
+  function openPay(id) {
+    if (payId === id) { setPayId(null); return; }
+    setPayId(id); setPayAmt(""); setPaySrc(defaultSrc());
+  }
+  // A reminder's "Pay" lands here with that card's pay panel already open.
+  useEffect(() => {
+    if (focusCardId == null) return;
+    setPayId(focusCardId); setPayAmt(""); setPaySrc(defaultSrc());
+    if (clearFocus) clearFocus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusCardId]);
+
+  function resetForm() { setName(""); setLimit(""); setOpening(""); setBillDay("1"); setDueDay("20"); setReward(""); setEditId(null); setShowForm(false); }
+  function saveCard() {
+    const lim = Number(limit);
+    const open = String(opening).trim() === "" ? 0 : Number(opening);
+    if (!name.trim()) { showToast("Give the card a name."); return; }
+    if (!isValidAmount(lim)) { showToast("Enter a credit limit between 1 and 1,00,00,000."); return; }
+    if (!Number.isFinite(open) || open < 0 || open > MAX_AMOUNT) { showToast("Enter a valid outstanding amount."); return; }
+    const bd = Math.max(1, Math.min(28, Number(billDay) || 1));
+    const dd = Math.max(1, Math.min(28, Number(dueDay) || 20));
+    const rr = Math.max(0, Math.min(100, Number(reward) || 0));
+    if (editId) {
+      // Editing "current outstanding" is a manual correction (e.g. to match the
+      // bank's app) - it doesn't touch any bank balance.
+      setCards(prev => prev.map(c => c.id !== editId ? c : { ...c, name:name.trim(), limit:lim, outstanding:open, billDay:bd, dueDay:dd, rewardRate:rr }));
+      showToast("Card updated!");
+    } else {
+      setCards(prev => [...prev, { id:uid(), name:name.trim(), limit:lim, outstanding:open, billDay:bd, dueDay:dd, rewardRate:rr, payments:[], minMetMonths:[] }]);
+      showToast("Card added!");
+    }
+    resetForm();
+  }
+  function editCard(c) {
+    setEditId(c.id); setName(c.name); setLimit(String(c.limit)); setOpening(String(c.outstanding));
+    setBillDay(String(c.billDay)); setDueDay(String(c.dueDay)); setReward(c.rewardRate ? String(c.rewardRate) : ""); setShowForm(true);
+  }
+  function deleteCard(c) {
+    // Removing a card with money still owed would make that debt vanish from
+    // net worth, so the balance has to be cleared first.
+    if ((Number(c.outstanding) || 0) > 0) { showToast("Clear the card's balance before removing it."); setDeleteConfirm(null); return; }
+    setCards(prev => prev.filter(x => x.id !== c.id));
+    setDeleteConfirm(null);
+    if (payId === c.id) setPayId(null);
+    showToast("Card removed.");
+  }
+  function submitPay(card) {
+    if (payCardBill(card.id, payAmt, paySrc)) { setPayAmt(""); setPayId(null); }
+  }
+  function sourceLabel(src) {
+    if (src === "cash") return "Cash";
+    return (banks||[]).find(b => `bank:${b.id}` === src)?.name || "Bank";
+  }
+
+  const totalOutstanding = cards.reduce((s,c) => s + (Number(c.outstanding)||0), 0);
+  const totalLimit = cards.reduce((s,c) => s + (Number(c.limit)||0), 0);
+  const sources = [
+    ...(banks||[]).map(b => ({ id:`bank:${b.id}`, label:b.name, balance:Number(b.balance)||0 })),
+    { id:"cash", label:"Cash", balance:Number(usableCash)||0 },
+  ];
+
+  return (
+    <div style={{ paddingBottom:20 }}>
+      {cards.length>0 && (
+        <div style={{ background:dark?"linear-gradient(135deg,#2e1065,#1e1b4b)":"linear-gradient(135deg,#f5f3ff,#eef2ff)",border:isRetro?cardBorder:(dark?"1px solid #4c1d95":"1px solid #ddd6fe"),borderRadius:R_card,boxShadow:cardShadow,padding:16,marginBottom:12,display:"flex",justifyContent:"space-between",alignItems:"center" }}>
+          <div>
+            <p style={{ margin:0,fontSize:11,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.08em",color:dark?"#c4b5fd":"#7c3aed" }}>Total card dues</p>
+            <p className={mny} style={{ margin:"4px 0 0",fontSize:28,fontWeight:800,fontFamily:"'DM Mono',monospace",color:dark?"#c4b5fd":"#6d28d9",letterSpacing:"-1px" }}>₹{totalOutstanding.toLocaleString("en-IN")}</p>
+            <p className={mny} style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>of ₹{totalLimit.toLocaleString("en-IN")} total limit</p>
+          </div>
+          <div style={{ fontSize:36 }}>💳</div>
+        </div>
+      )}
+
+      {!showForm
+        ? <button onClick={() => setShowForm(true)} style={{ ...btnPrimary,width:"100%",marginBottom:12,display:"flex",alignItems:"center",justifyContent:"center",gap:6 }}><PlusIcon/> Add Credit Card</button>
+        : <div style={{ background:cardBg,border:cardBorder,borderRadius:R_card,padding:16,marginBottom:12,boxShadow:cardShadow }}>
+            <h2 style={{ margin:"0 0 12px",fontSize:14,fontWeight:700,color:textMain }}>{editId ? "Edit card" : "New credit card"}</h2>
+            <input value={name} onChange={e => setName(e.target.value)} placeholder="Card name (e.g. HDFC Millennia)" style={{ ...inputStyle,marginBottom:8 }}/>
+            <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8 }}>
+              <div><p style={{ margin:"0 0 4px",fontSize:11,color:textMute }}>Credit limit (₹)</p><input type="number" inputMode="decimal" value={limit} onChange={e => setLimit(e.target.value)} placeholder="100000" style={inputStyle}/></div>
+              <div><p style={{ margin:"0 0 4px",fontSize:11,color:textMute }}>Current outstanding (₹)</p><input type="number" inputMode="decimal" value={opening} onChange={e => setOpening(e.target.value)} placeholder="0" style={inputStyle}/></div>
+            </div>
+            <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:6 }}>
+              <div><p style={{ margin:"0 0 4px",fontSize:11,color:textMute }}>Statement day (1–28)</p><input type="number" inputMode="numeric" value={billDay} onChange={e => setBillDay(e.target.value)} min="1" max="28" style={inputStyle}/></div>
+              <div><p style={{ margin:"0 0 4px",fontSize:11,color:textMute }}>Payment due day (1–28)</p><input type="number" inputMode="numeric" value={dueDay} onChange={e => setDueDay(e.target.value)} min="1" max="28" style={inputStyle}/></div>
+            </div>
+            <input type="number" inputMode="decimal" value={reward} onChange={e => setReward(e.target.value)} placeholder="Rewards / cashback % (optional, e.g. 1.5)" style={{ ...inputStyle,marginBottom:6 }}/>
+            <p style={{ margin:"0 0 10px",fontSize:10,color:textMute }}>Reminder shows 3 days before the due date. Spend on this card by picking it under "Pay from" when you add an expense.</p>
+            <div style={{ display:"flex",gap:8 }}>
+              <button onClick={saveCard} style={{ ...btnPrimary,flex:1 }}>{editId ? "Update" : "Add Card"}</button>
+              <button onClick={resetForm} style={btnSecondary}>Cancel</button>
+            </div>
+          </div>
+      }
+
+      {cards.length===0 && !showForm && (
+        <div style={{ background:cardBg,border:cardBorder,borderRadius:R_card,padding:40,textAlign:"center",boxShadow:cardShadow }}>
+          <div style={{ fontSize:40,marginBottom:8 }}>💳</div>
+          <p style={{ margin:0,fontSize:14,fontWeight:600,color:textMain }}>No credit cards yet</p>
+          <p style={{ margin:"4px 0 0",fontSize:12,color:textMute }}>Track card spends, dues and bill payments</p>
+        </div>
+      )}
+
+      {cards.map(card => {
+        const out = Number(card.outstanding) || 0;
+        const lim = Number(card.limit) || 0;
+        const util = lim > 0 ? Math.min(100, Math.round((out / lim) * 100)) : 0;
+        const avail = Math.max(0, lim - out);
+        const minDue = cardMinDue(out);
+        const dueStr = getCardNextDueDate(card, today);
+        const days = daysFromToday(dueStr);
+        const cycle = dueStr.slice(0, 7);
+        const paidCycle = cardPaidInCycle(card, cycle);
+        const minMet = (card.minMetMonths || []).includes(cycle);
+        const status = out <= 0 ? { text:"No dues", color:"#16a34a" }
+          : days < 0   ? { text:`${Math.abs(days)}d overdue`, color:"#ef4444" }
+          : days === 0 ? { text:"Due today", color:"#f97316" }
+          : days <= 3  ? { text:`Due in ${days}d`, color:"#f59e0b" }
+          :              { text:`Due ${formatDate(dueStr)}`, color:textMute };
+        const utilColor = util >= 75 ? "#ef4444" : util >= 30 ? "#f59e0b" : "#16a34a";
+        const isPaying = payId === card.id;
+        const showActivity = activityId === card.id;
+        const confirming = deleteConfirm === card.id;
+        const charges = showActivity
+          ? expenses.filter(e => e.paySource === `card:${card.id}`).sort((a,b) => b.date.localeCompare(a.date)).slice(0, 10)
+          : [];
+        const payments = showActivity
+          ? [...(card.payments || [])].sort((a,b) => b.date.localeCompare(a.date)).slice(0, 10)
+          : [];
+        const stmt = cardStatement(card, expenses, today);
+
+        return (
+          <div key={card.id} style={{ background:cardBg,border:cardBorder,borderRadius:R_card,marginBottom:10,overflow:"hidden",boxShadow:cardShadow }}>
+            <div style={{ padding:"14px 16px" }}>
+              <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8,gap:8 }}>
+                <div style={{ minWidth:0 }}>
+                  <p style={{ margin:0,fontSize:15,fontWeight:700,color:textMain }}>{card.name}</p>
+                  <p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>Statement day {card.billDay} · due day {card.dueDay}</p>
+                </div>
+                <div style={{ textAlign:"right",flexShrink:0 }}>
+                  <p className={mny} style={{ margin:0,fontSize:20,fontWeight:800,color:out>0?"#7c3aed":"#16a34a",fontFamily:"'DM Mono',monospace" }}>₹{out.toLocaleString("en-IN")}</p>
+                  <span style={{ fontSize:11,fontWeight:700,color:status.color }}>{status.text}</span>
+                </div>
+              </div>
+
+              <div style={{ marginBottom:8 }}>
+                <div style={{ height:6,borderRadius:isRetro?0:99,background:dark?"#1f2937":"#f3f4f6",overflow:"hidden",border:isRetro?`2px solid ${ink}`:"none" }}>
+                  <div style={{ height:"100%",borderRadius:isRetro?0:99,width:`${util}%`,background:utilColor,transition:"width 0.5s" }}/>
+                </div>
+                <div className={mny} style={{ display:"flex",justifyContent:"space-between",fontSize:11,color:textMute,marginTop:4,gap:8,flexWrap:"wrap" }}>
+                  <span>{util}% used · ₹{avail.toLocaleString("en-IN")} available</span>
+                  {out > 0 && <span>Min due ₹{minDue.toLocaleString("en-IN")}</span>}
+                </div>
+              </div>
+
+              <div className={mny} style={{ display:"flex",gap:12,flexWrap:"wrap",fontSize:11,color:textMute,marginBottom:8 }}>
+                <span>Statement {formatDate(stmt.closeStr)}: <strong style={{ color:textMain }}>₹{stmt.billed.toLocaleString("en-IN")}</strong></span>
+                <span>Unbilled: <strong style={{ color:textMain }}>₹{stmt.unbilled.toLocaleString("en-IN")}</strong></span>
+                {Number(card.rewardRate) > 0 && (
+                  <span>Rewards this cycle: <strong style={{ color:"#16a34a" }}>≈₹{Math.round(stmt.unbilled * Number(card.rewardRate) / 100).toLocaleString("en-IN")}</strong></span>
+                )}
+              </div>
+
+              {out > 0 && minMet && (
+                <p className={mny} style={{ margin:"0 0 8px",fontSize:11,color:"#16a34a",fontWeight:600 }}>
+                  ✓ Minimum covered for the {formatDate(dueStr)} bill · ₹{paidCycle.toLocaleString("en-IN")} paid so far
+                </p>
+              )}
+
+              <div style={{ display:"flex",gap:6,flexWrap:"wrap",alignItems:"center" }}>
+                {out > 0 && (
+                  <button onClick={() => openPay(card.id)} style={{ ...btnPrimary,fontSize:12,padding:"6px 14px",background:isPaying?(dark?"#374151":"#6b7280"):"#16a34a",color:isRetro?ink:"#fff" }}>
+                    {isPaying ? "Close" : "Pay bill"}
+                  </button>
+                )}
+                <button onClick={() => setActivityId(showActivity ? null : card.id)} style={{ ...btnSecondary,fontSize:12,padding:"6px 12px" }}>{showActivity ? "Hide" : "View"} activity</button>
+                <button onClick={() => editCard(card)} style={btnIcon} title="Edit" aria-label="Edit"><EditIcon/></button>
+                {confirming
+                  ? <button onClick={() => deleteCard(card)} style={{ background:"#ef4444",color:"#fff",border:"none",borderRadius:8,padding:"4px 8px",fontSize:10,fontWeight:700,cursor:"pointer" }}>Confirm?</button>
+                  : <button onClick={() => setDeleteConfirm(card.id)} style={btnIcon} title="Remove" aria-label="Remove"><TrashIcon/></button>
+                }
+              </div>
+            </div>
+
+            {isPaying && (
+              <div style={{ padding:"12px 16px",borderTop:`1px solid ${border}`,background:subbg }}>
+                <p style={{ margin:"0 0 6px",fontSize:11,fontWeight:600,color:textMute }}>Pay from</p>
+                <div style={{ display:"flex",gap:6,flexWrap:"wrap",marginBottom:8 }}>
+                  {sources.map(src => {
+                    const active = paySrc === src.id;
+                    return (
+                      <button key={src.id} onClick={() => setPaySrc(src.id)}
+                        style={{ padding:"6px 10px",borderRadius:isRetro?0:99,fontSize:12,fontWeight:active?700:500,cursor:"pointer",
+                          background:active?safeAccent:cardBg,color:active?(isRetro?ink:"#fff"):textMute,
+                          border:isRetro?`2px solid ${ink}`:`1px solid ${active?safeAccent:border}` }}>
+                        {src.label}<span className={mny} style={{ opacity:0.75,marginLeft:5 }}>₹{src.balance.toLocaleString("en-IN")}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ display:"flex",gap:6,marginBottom:8,flexWrap:"wrap" }}>
+                  {minDue < out && !minMet && (
+                    <button onClick={() => setPayAmt(String(Math.max(0, minDue - paidCycle) || minDue))} style={{ ...btnSecondary,padding:"5px 10px",fontSize:12 }}>
+                      Minimum ₹{(Math.max(0, minDue - paidCycle) || minDue).toLocaleString("en-IN")}
+                    </button>
+                  )}
+                  <button onClick={() => setPayAmt(String(out))} style={{ ...btnSecondary,padding:"5px 10px",fontSize:12 }}>Full ₹{out.toLocaleString("en-IN")}</button>
+                </div>
+                <div style={{ display:"flex",gap:8 }}>
+                  <input type="number" inputMode="decimal" value={payAmt} autoFocus
+                    onChange={e => setPayAmt(e.target.value)}
+                    onKeyDown={e => { if (e.key === "Enter") submitPay(card); }}
+                    placeholder={`Any amount up to ₹${out.toLocaleString("en-IN")}`}
+                    style={{ ...inputStyle,flex:1 }}/>
+                  <button onClick={() => submitPay(card)} style={btnPrimary}>Pay</button>
+                </div>
+                {isValidAmount(payAmt) && Number(payAmt) < out && (
+                  <p style={{ margin:"6px 0 0",fontSize:11,color:"#b45309",fontWeight:600 }}>
+                    ⚠️ Paying less than the full amount usually means interest (around 3–3.75% a month) on the whole balance, and new spends lose their interest-free period.
+                  </p>
+                )}
+                {days < 0 && <p style={{ margin:"6px 0 0",fontSize:11,color:"#ef4444",fontWeight:600 }}>Overdue — a late fee may already apply.</p>}
+                <p style={{ margin:"6px 0 0",fontSize:10,color:textMute }}>
+                  Pay part or all of the balance. Bill payments aren't counted as expenses — the purchases already were when you made them on the card.
+                </p>
+              </div>
+            )}
+
+            {showActivity && (
+              <div style={{ borderTop:`1px solid ${border}`,padding:"10px 16px 12px" }}>
+                <p style={{ margin:"0 0 6px",fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",color:textMute }}>Recent payments</p>
+                {payments.length === 0
+                  ? <p style={{ margin:"0 0 10px",fontSize:12,color:textMute }}>No payments yet.</p>
+                  : <div style={{ marginBottom:10 }}>
+                      {payments.map(p => (
+                        <div key={p.id} style={{ display:"flex",justifyContent:"space-between",fontSize:12,padding:"4px 0",gap:8 }}>
+                          <span style={{ color:textMute }}>{formatDate(p.date)} · from {sourceLabel(p.source)}</span>
+                          <span className={mny} style={{ color:"#16a34a",fontWeight:700,fontFamily:"'DM Mono',monospace" }}>-₹{Number(p.amount).toLocaleString("en-IN")}</span>
+                        </div>
+                      ))}
+                    </div>
+                }
+                <p style={{ margin:"0 0 6px",fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",color:textMute }}>Recent spends</p>
+                {charges.length === 0
+                  ? <p style={{ margin:0,fontSize:12,color:textMute }}>No spends on this card yet. Pick it under "Pay from" when adding an expense.</p>
+                  : charges.map(e => (
+                      <div key={e.id} style={{ display:"flex",justifyContent:"space-between",fontSize:12,padding:"4px 0",gap:8 }}>
+                        <span style={{ color:textMute,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{formatDate(e.date)} · {e.category}{e.note ? ` · ${e.note}` : ""}</span>
+                        <span className={mny} style={{ color:"#ef4444",fontWeight:700,fontFamily:"'DM Mono',monospace",flexShrink:0 }}>+₹{Number(e.amount).toLocaleString("en-IN")}</span>
+                      </div>
+                    ))
+                }
               </div>
             )}
           </div>
@@ -2166,7 +3251,7 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
         )}
       </div>
       <p className={mny} style={{ margin:"0 0 10px",fontSize:11,color:textMute }}>
-        ₹{allocatedToGoals.toLocaleString()} set aside · ₹{unallocatedSavings.toLocaleString()} savings unallocated
+        ₹{allocatedToGoals.toLocaleString("en-IN")} set aside · ₹{unallocatedSavings.toLocaleString("en-IN")} savings unallocated
       </p>
 
       {showGoalForm && (
@@ -2210,7 +3295,7 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
                   <p style={{ margin:0,fontSize:14,fontWeight:700,color:textMain }}>{g.name}</p>
                   {reached && <span style={{ fontSize:11,fontWeight:700,padding:"1px 7px",borderRadius:isRetro?0:99,background:dark?"#052e16":"#dcfce7",color:dark?"#34d399":"#065f46" }}>✓ Funded</span>}
                 </div>
-                <p className={mny} style={{ margin:"2px 0 0",fontSize:12,color:textMute }}>₹{saved.toLocaleString()} of ₹{target.toLocaleString()} set aside</p>
+                <p className={mny} style={{ margin:"2px 0 0",fontSize:12,color:textMute }}>₹{saved.toLocaleString("en-IN")} of ₹{target.toLocaleString("en-IN")} set aside</p>
               </div>
               <div style={{ display:"flex",gap:6,flexShrink:0 }}>
                 <button onClick={() => editGoal(g)} style={{ background:"none",border:"none",cursor:"pointer",color:textMute,padding:3 }}><EditIcon/></button>
@@ -2223,7 +3308,7 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
             </div>
             <div style={{ display:"flex",justifyContent:"space-between",gap:8,fontSize:11,color:textMute,flexWrap:"wrap" }}>
               <span style={{ fontWeight:700,color:reached?(dark?"#34d399":"#059669"):safeAccent }}>{pct}%</span>
-              {!reached && <span className={mny}>₹{needed.toLocaleString()} to go</span>}
+              {!reached && <span className={mny}>₹{needed.toLocaleString("en-IN")} to go</span>}
               {pace && !reached && (
                 <span style={{ color:pace.overdue||pace.days<=7?"#f97316":textMute }}>
                   {pace.overdue ? "Past the date" : `${pace.days}d left`}
@@ -2234,8 +3319,8 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
             {/* Pacing hint - the point of a dated short-term goal */}
             {pace && !reached && !pace.overdue && (
               <p className={mny} style={{ margin:"8px 0 0",fontSize:11,color:textMute,background:subbg,borderRadius:isRetro?0:8,padding:"6px 9px",border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none" }}>
-                Put aside <strong style={{ color:textMain }}>₹{pace.perWeek.toLocaleString()}/week</strong>
-                {pace.days >= 45 ? <> or <strong style={{ color:textMain }}>₹{pace.perMonth.toLocaleString()}/month</strong></> : null} to make it.
+                Put aside <strong style={{ color:textMain }}>₹{pace.perWeek.toLocaleString("en-IN")}/week</strong>
+                {pace.days >= 45 ? <> or <strong style={{ color:textMain }}>₹{pace.perMonth.toLocaleString("en-IN")}/month</strong></> : null} to make it.
               </p>
             )}
 
@@ -2267,7 +3352,7 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
                           color:active?(isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):"#fff"):textMute,
                           border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`1px solid ${active?safeAccent:border}` }}>
                         {src.label}
-                        {adding && <span className={mny} style={{ opacity:0.75,marginLeft:5 }}>₹{src.balance.toLocaleString()}</span>}
+                        {adding && <span className={mny} style={{ opacity:0.75,marginLeft:5 }}>₹{src.balance.toLocaleString("en-IN")}</span>}
                       </button>
                     );
                   })}
@@ -2278,7 +3363,7 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
                     {[500, 1000, 5000].filter(v => v <= needed).concat(needed).map((v, i) => (
                       <button key={`${v}-${i}`} onClick={() => setGoalFundAmt(String(v))}
                         style={{ ...btnSecondary,padding:"5px 10px",fontSize:12 }}>
-                        {v === needed && i > 0 ? `All ₹${v.toLocaleString()}` : `₹${v.toLocaleString()}`}
+                        {v === needed && i > 0 ? `All ₹${v.toLocaleString("en-IN")}` : `₹${v.toLocaleString("en-IN")}`}
                       </button>
                     ))}
                   </div>
@@ -2288,7 +3373,7 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
                   <input type="number" inputMode="decimal" value={goalFundAmt} autoFocus
                     onChange={e => setGoalFundAmt(e.target.value)}
                     onKeyDown={e => { if(e.key==="Enter") (adding ? fundGoal : unfundGoal)(g.id, goalFundAmt, goalFundSource); }}
-                    placeholder={adding ? `Up to ₹${needed.toLocaleString()}` : `Up to ₹${saved.toLocaleString()}`}
+                    placeholder={adding ? `Up to ₹${needed.toLocaleString("en-IN")}` : `Up to ₹${saved.toLocaleString("en-IN")}`}
                     style={{ ...inputStyle,flex:1 }}/>
                   <button onClick={() => (adding ? fundGoal : unfundGoal)(g.id, goalFundAmt, goalFundSource)} style={btnPrimary}>
                     {adding ? "Set aside" : "Take out"}
@@ -2313,7 +3398,19 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
 // ════════════════════════════════════════════════════════════════════════════
 export default function App() {
   // ── Auth ──────────────────────────────────────────────────────────────────
-  const [unlocked, setUnlocked] = useState(false);
+  // Starts unlocked only when there's no PIN and you chose not to use one,
+  // instead of asking to "set a PIN" on every single launch.
+  const [unlocked, setUnlocked] = useState(() => !hasStoredPin() && storageGet(KEYS.PIN_SKIP, false) === true);
+
+  // Fonts are loaded once into <head> (the <link> used to be re-rendered by
+  // every screen).
+  useEffect(() => {
+    if (document.getElementById("myspendr-fonts")) return;
+    const l = document.createElement("link");
+    l.id = "myspendr-fonts"; l.rel = "stylesheet";
+    l.href = "https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@500&family=Racing+Sans+One&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap";
+    document.head.appendChild(l);
+  }, []);
 
   // ── Today / clock ─────────────────────────────────────────────────────────
   const [today, setToday] = useState(() => getTodayIST());
@@ -2336,7 +3433,7 @@ export default function App() {
     function onVis() {
       if (document.hidden) { hiddenAt.current = Date.now(); }
       else {
-        if (hiddenAt.current && Date.now() - hiddenAt.current > 3*60*1000) setUnlocked(false);
+        if (hasStoredPin() && hiddenAt.current && Date.now() - hiddenAt.current > 3*60*1000) setUnlocked(false);
         hiddenAt.current = null;
         setToday(getTodayIST());
       }
@@ -2378,7 +3475,7 @@ export default function App() {
     if (p.length === 0) p = sanitizeCategories(DEFAULT_CATEGORIES, CAT_PALETTE.length);
     // Ensure an "Others" catch-all always exists (needed for category deletion)
     if (!p.find(c => c.name==="Others")) p = [...p, { name:"Others", colorIdx: p.length%CAT_PALETTE.length, excludeFromBudget:false }];
-    return p;
+    return sortCategories(p);
   });
   const [streak, setStreak] = useState(() => sanitizeStreak(storageGet(KEYS.STREAK, EMPTY_STREAK)));
   const [recurring, setRecurring] = useState(() => sanitizeRecurring(storageGet(KEYS.RECURRING, [])));
@@ -2528,15 +3625,19 @@ export default function App() {
   const [splitResult, setSplitResult] = useState(null); // computed settlement for last saved/preview split
   const [friendDeleteConfirm, setFriendDeleteConfirm] = useState(null);
   const [splitDeleteConfirm, setSplitDeleteConfirm] = useState(null);
+  // Set when "Log my share" pre-fills the Add form from a saved split.
+  const [pendingSplitLog, setPendingSplitLog] = useState(null);
 
   // ── UI state ──────────────────────────────────────────────────────────────
   const [toast, setToast] = useState(null);
-  const [pendingDelete, setPendingDelete] = useState(null); // { item } — undo-delete window
+  const [pendingDelete, setPendingDelete] = useState(null); // { items: [] } — everything deleted in the current undo window
+  const [nwDraft, setNwDraft] = useState({});                // un-saved edits to Savings / Investments
   const [dupWarning, setDupWarning] = useState(false); // true when a same-day/category/amount duplicate was found
   const [tab, setTab] = useState("home");
   const [billsSubTab, setBillsSubTab] = useState("recurring"); // "recurring" | "loans"
   const [drillCat, setDrillCat] = useState(null);
   const [catDropdownOpen, setCatDropdownOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [modesOpen, setModesOpen] = useState(false);
   const [themesOpen, setThemesOpen] = useState(false);
@@ -2548,6 +3649,34 @@ export default function App() {
   // EMI state (also owned by EmiTab - we mirror here for notifications)
   const [emis, setEmis] = useState(() => sanitizeEmis(storageGet(KEYS.EMI, [])));
   useEffect(() => { storageSetDebounced(KEYS.EMI, emis); }, [emis]);
+
+  // ── Credit cards ──────────────────────────────────────────────────────────
+  const [cards, setCards] = useState(() => sanitizeCards(storageGet(KEYS.CARDS, [])));
+  useEffect(() => { storageSetDebounced(KEYS.CARDS, cards); }, [cards]);
+  // Set by a reminder's "Pay" so the Cards tab opens with that card's pay panel.
+  const [focusCardId, setFocusCardId] = useState(null);
+
+  // ── Activity log, transfers, onboarding, backups, UPI ────────────────────
+  const [activity, setActivity] = useState(() => sanitizeActivity(storageGet(KEYS.ACTIVITY, [])));
+  useEffect(() => { storageSetDebounced(KEYS.ACTIVITY, activity); }, [activity]);
+  const [activityLimit, setActivityLimit] = useState(15);
+  const [xfer, setXfer] = useState({ mode:null, from:"", to:"", amt:"", note:"" });
+  const [showImport, setShowImport] = useState(false);
+  const [onboardDone, setOnboardDone] = useState(() => storageGet(KEYS.ONBOARD, false) === true);
+  useEffect(() => { storageSet(KEYS.ONBOARD, onboardDone); }, [onboardDone]);
+  const [ob, setOb] = useState({ name:"", bank:"", bal:"", cash:"", salary:"", day:"", budget:"" });
+  const [backupMeta, setBackupMeta] = useState(() => asObject(storageGet(KEYS.BACKUP_META, {})));
+  useEffect(() => { storageSet(KEYS.BACKUP_META, backupMeta); }, [backupMeta]);
+  const [myUpi, setMyUpi] = useState(() => { const v = storageGet(KEYS.MY_UPI, ""); return typeof v === "string" ? v : ""; });
+  useEffect(() => { storageSet(KEYS.MY_UPI, myUpi); }, [myUpi]);
+  // If the selected pay source is a card that has since been removed, fall
+  // back to the default bank so the next expense doesn't go nowhere.
+  useEffect(() => {
+    if (isCardSource(paySource) && !cards.some(c => `card:${c.id}` === paySource)) {
+      const def = banks.find(b => b.isDefault) || banks[0];
+      setPaySource(def ? `bank:${def.id}` : "cash");
+    }
+  }, [cards, paySource, banks]);
 
   // ── Recurring form ────────────────────────────────────────────────────────
   const [rName, setRName] = useState("");
@@ -2563,7 +3692,7 @@ export default function App() {
   const [cashAdj, setCashAdj] = useState(""); const [cashMode, setCashMode] = useState(null);
   const [bankAdj, setBankAdj] = useState(""); const [bankMode, setBankMode] = useState(null);
   const [showIncomeForm, setShowIncomeForm] = useState(false);
-  const [incName, setIncName] = useState(""); const [incAmt, setIncAmt] = useState(""); const [incFreq, setIncFreq] = useState("Monthly"); const [incEditId, setIncEditId] = useState(null);
+  const [incName, setIncName] = useState(""); const [incAmt, setIncAmt] = useState(""); const [incFreq, setIncFreq] = useState("Monthly"); const [incEditId, setIncEditId] = useState(null); const [incAutoDay, setIncAutoDay] = useState("");
   const [showExtraForm, setShowExtraForm] = useState(false);
   const [extraLabel, setExtraLabel] = useState(""); const [extraAmt, setExtraAmt] = useState(""); const [extraDate, setExtraDate] = useState(() => getTodayIST());
 
@@ -2577,7 +3706,18 @@ export default function App() {
   const [goalFundSource, setGoalFundSource] = useState("bank");
 
   // ── Seed defaults ─────────────────────────────────────────────────────────
-  useEffect(() => { if (!selCat && categories.length>0) setSelCat(categories[0].name); }, [categories]);
+  // Start the Add form on your most-used category from the last 90 days
+  // (alphabetical order would otherwise always pre-select e.g. "Bills").
+  useEffect(() => {
+    if (selCat && categories.some(c => c.name === selCat)) return;
+    if (categories.length === 0) return;
+    const since = ymd(new Date(Date.now() - 90 * 86400000));
+    const counts = {};
+    expenses.forEach(e => { if (e.date >= since) counts[e.category] = (counts[e.category] || 0) + 1; });
+    const top = categories.map(c => c.name).sort((a, b) => (counts[b] || 0) - (counts[a] || 0))[0];
+    setSelCat(counts[top] ? top : categories[0].name);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [categories]);
   useEffect(() => { if (!rCat && categories.length>0) setRCat(categories[0].name); }, [categories]);
 
   // ── Toast helper ──────────────────────────────────────────────────────────
@@ -2586,6 +3726,192 @@ export default function App() {
     clearTimeout(toastTimer.current);
     setToast(msg);
     toastTimer.current = setTimeout(() => setToast(null), 2500);
+  }
+
+  // ── Money movement by pay source ─────────────────────────────────────────
+  // The one place that knows how a spend or refund hits each kind of source:
+  // cash in hand, a bank account, or a credit card (where spending RAISES the
+  // amount owed). Card sources must never reach deductBank/refundBank -
+  // bankIndexFor falls back to the default bank for any id it doesn't
+  // recognise, so a card spend would silently drain the bank instead.
+  function chargeSource(src, amt) {
+    const n = Number(amt) || 0;
+    if (src === "cash") setPot(p => deductPot(p, "cash", n));
+    else if (isCardSource(src)) {
+      const id = src.slice(5);
+      setCards(cs => cs.map(c => String(c.id) !== id ? c : { ...c, outstanding: round2((Number(c.outstanding)||0) + n) }));
+    }
+    else setBanks(b => deductBank(b, src || "bank", n));
+  }
+  function refundSource(src, amt) {
+    const n = Number(amt) || 0;
+    if (src === "cash") setPot(p => refundPot(p, "cash", n));
+    else if (isCardSource(src)) {
+      const id = src.slice(5);
+      setCards(cs => cs.map(c => String(c.id) !== id ? c : { ...c, outstanding: round2(Math.max(0, (Number(c.outstanding)||0) - n)) }));
+    }
+    else setBanks(b => refundBank(b, src || "bank", n));
+  }
+
+  // Toast prefix when an expense pushes a category past 80% / 100% of its
+  // monthly limit (and a reminder on every spend once it's over).
+  function catBudgetNote(catName, addAmt, dateStr) {
+    const cat = categories.find(c => c.name === catName);
+    const lim = Number(cat?.limit) || 0;
+    if (!lim || !isInCurrentMonth(dateStr)) return "";
+    const before = expenses.filter(e => e.category === catName && isInCurrentMonth(e.date)).reduce((s, e) => s + e.amount, 0);
+    const after = before + (Number(addAmt) || 0);
+    const pct = Math.round((after / lim) * 100);
+    if (after >= lim) return `🚨 ${catName} over budget (${pct}%) · `;
+    if (before < lim * 0.8 && after >= lim * 0.8) return `⚠️ ${catName} at ${pct}% of budget · `;
+    return "";
+  }
+
+  // ── Activity log ──────────────────────────────────────────────────────────
+  function logActivity(entry) {
+    setActivity(p => [{ id:uid(), ts:Date.now(), date:today, from:"", to:"", note:"", ...entry, amount:round2(entry.amount) }, ...p].slice(0, 500));
+  }
+  // Human name for a pay source id ("bank:3" → "SBI") or a plain label.
+  function sourceName(src) {
+    if (!src) return "";
+    if (src === "cash") return "Cash";
+    if (isCardSource(src)) return cards.find(c => `card:${c.id}` === src)?.name || "Card (removed)";
+    if (src.startsWith("bank:")) return banks.find(b => `bank:${b.id}` === src)?.name || "Bank (removed)";
+    return src;
+  }
+  function sourceBalance(src) {
+    if (src === "cash") return Number(pot.usableCash) || 0;
+    const b = resolveBank(src, banks);
+    return b ? Number(b.balance) || 0 : 0;
+  }
+  function activityText(a) {
+    const from = sourceName(a.from), to = sourceName(a.to);
+    const path = from && to ? `${from} → ${to}` : to ? `→ ${to}` : from ? `${from} →` : "";
+    return `${ACTIVITY_META[a.kind]?.label || a.kind}${path ? " · " + path : ""}`;
+  }
+
+  // ── Transfers & money in ──────────────────────────────────────────────────
+  function openXfer(mode) {
+    if (xfer.mode === mode) { setXfer({ mode:null, from:"", to:"", amt:"", note:"" }); return; }
+    const def = banks.find(b => b.isDefault) || banks[0];
+    const defSrc = def ? `bank:${def.id}` : "cash";
+    setXfer({ mode, from: mode === "transfer" ? defSrc : "", to: mode === "transfer" ? (defSrc === "cash" ? "" : "cash") : defSrc, amt:"", note:"" });
+  }
+  function submitXfer() {
+    const amt = round2(Number(xfer.amt));
+    if (!isValidAmount(amt)) { showToast("Enter an amount."); return; }
+    if (xfer.mode === "transfer") {
+      if (!xfer.from || !xfer.to || xfer.from === xfer.to) { showToast("Pick two different accounts."); return; }
+      const avail = sourceBalance(xfer.from);
+      if (amt > avail) { showToast(`Only ₹${avail.toLocaleString("en-IN")} in ${sourceName(xfer.from)}.`); return; }
+      chargeSource(xfer.from, amt);
+      refundSource(xfer.to, amt);
+      logActivity({ kind:"transfer", from:xfer.from, to:xfer.to, amount:amt, note: xfer.note.trim() || (xfer.to === "cash" ? "ATM withdrawal" : "Transfer") });
+      showToast(`₹${amt.toLocaleString("en-IN")} moved · ${sourceName(xfer.from)} → ${sourceName(xfer.to)}`);
+    } else {
+      if (!xfer.to) { showToast("Pick where the money arrived."); return; }
+      // Refunds and cashback aren't income: they raise the balance (or lower a
+      // card's dues) and are kept in the activity log, not in income totals.
+      refundSource(xfer.to, amt);
+      logActivity({ kind:"in", to:xfer.to, amount:amt, note: xfer.note.trim() || "Refund / cashback" });
+      showToast(`₹${amt.toLocaleString("en-IN")} added to ${sourceName(xfer.to)}`);
+    }
+    setXfer({ mode:null, from:"", to:"", amt:"", note:"" });
+  }
+
+  // ── Refund against an expense ─────────────────────────────────────────────
+  // Lowers the expense to what you actually spent and returns the money to
+  // the account it was paid from (or lowers the card's dues).
+  function refundExpense(item) {
+    const max = Number(item.amount) || 0;
+    if (max <= 0) { showToast("Nothing left to refund on this expense."); return; }
+    const raw = window.prompt(`Refund amount for ${item.category}${item.note ? ` · ${item.note}` : ""} (up to ₹${max.toLocaleString("en-IN")})`, String(max));
+    if (raw === null) return;
+    const amt = round2(Number(String(raw).replace(/[,₹\s]/g, "")));
+    if (!(amt > 0) || amt > max) { showToast(`Enter an amount between 1 and ${max.toLocaleString("en-IN")}.`); return; }
+    const ratio = (max - amt) / max;
+    setExpenses(p => p.map(e => e.id !== item.id ? e : {
+      ...e,
+      amount: round2(max - amt),
+      refunded: round2((Number(e.refunded) || 0) + amt),
+      fxAmount: e.fxCurrency ? round2((Number(e.fxAmount) || 0) * ratio) : e.fxAmount,
+    }));
+    refundSource(item.paySource || "bank", amt);
+    logActivity({ kind:"refund", to: item.paySource || "bank", amount: amt, note: `${item.category}${item.note ? " · " + item.note : ""}` });
+    showToast(`₹${amt.toLocaleString("en-IN")} refunded to ${sourceName(item.paySource || "bank") || "bank"}`);
+  }
+
+  // ── Statement import ──────────────────────────────────────────────────────
+  function importStatement(list, { paySource: src, adjustBalance }) {
+    if (!list.length) return;
+    const rows = list.map(t => ({ id:uid(), amount:round2(t.amount), category:t.category, note:t.note, date:t.date, paySource:src, imported:true }));
+    const total = round2(rows.reduce((s, r) => s + r.amount, 0));
+    setExpenses(p => [...p, ...rows]);
+    if (adjustBalance) chargeSource(src, total);
+    logActivity({ kind:"import", from: adjustBalance ? src : "", amount: total, note: `${rows.length} expenses${adjustBalance ? "" : " · balance unchanged"}` });
+    setShowImport(false);
+    showToast(`Imported ${rows.length} expenses · ₹${total.toLocaleString("en-IN")}`);
+  }
+
+  // ── UPI ───────────────────────────────────────────────────────────────────
+  function saveMyUpi(raw) {
+    const v = String(raw || "").trim();
+    if (v === myUpi) return;
+    if (v && !UPI_RE.test(v)) { showToast("That doesn't look like a UPI ID (e.g. name@okhdfcbank)."); return; }
+    setMyUpi(v);
+    showToast(v ? "UPI ID saved" : "UPI ID removed");
+  }
+  function editFriendUpi(f) {
+    const raw = window.prompt(`UPI ID for ${f.name} (leave empty to remove)`, f.upi || "");
+    if (raw === null) return;
+    const v = raw.trim();
+    if (v && !UPI_RE.test(v)) { showToast("That doesn't look like a UPI ID."); return; }
+    setFriends(p => p.map(x => x.id === f.id ? { ...x, upi: v } : x));
+    showToast(v ? `Saved ${f.name}'s UPI ID` : "UPI ID removed");
+  }
+  async function shareUpiRequest(t, s) {
+    const me = userName || "Me";
+    const text = `Hi ${t.from}, please pay ₹${round2(t.amount).toLocaleString("en-IN")} for "${s.title}" — ${upiLink(myUpi, me, t.amount, s.title)}`;
+    try {
+      if (navigator.share) { await navigator.share({ text }); return; }
+      await navigator.clipboard.writeText(text);
+      showToast("Payment request copied — paste it in a chat");
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      window.prompt("Copy this payment request:", text);
+    }
+  }
+  function upiActionFor(t, s) {
+    const me = userName || "Me";
+    const linkStyle = { fontSize:10,fontWeight:700,padding:"3px 8px",borderRadius:99,border:`1px solid ${accent}`,color:accent,background:"none",cursor:"pointer",textDecoration:"none",whiteSpace:"nowrap" };
+    if (t.from === me) {
+      const f = friends.find(x => x.name === t.to);
+      if (f?.upi) return <a href={upiLink(f.upi, f.name, t.amount, s.title)} style={linkStyle}>Pay via UPI</a>;
+    }
+    if (t.to === me && myUpi) return <button onClick={() => shareUpiRequest(t, s)} style={linkStyle}>Request</button>;
+    return null;
+  }
+
+  // ── First-run setup ───────────────────────────────────────────────────────
+  function finishOnboarding() {
+    const bal = Number(ob.bal) || 0, cash = Number(ob.cash) || 0, sal = Number(ob.salary) || 0, bud = Number(ob.budget) || 0;
+    const day = Math.max(0, Math.min(28, Math.round(Number(ob.day) || 0)));
+    if ([bal, cash, sal, bud].some(v => !Number.isFinite(v) || v < 0 || v > MAX_AMOUNT)) { showToast("Check the amounts — they need to be between 0 and 1,00,00,000."); return; }
+    if (ob.name.trim()) setUserName(ob.name.trim());
+    setBanks(b => b.map((bk, i) => (bk.isDefault || (i === 0 && !b.some(x => x.isDefault))) ? { ...bk, name: ob.bank.trim() || bk.name, balance: round2(bal) } : bk));
+    setPot(p => {
+      const monthKey = today.slice(0, 7);
+      // The opening balance already includes this month's salary once payday
+      // has passed, so it's marked as received instead of being added again.
+      const credited = sal > 0 && (!day || Number(today.slice(8, 10)) >= day) ? [monthKey] : [];
+      const incomes = sal > 0
+        ? [{ id:uid(), label:"Salary", amount:sal, frequency:"Monthly", active:true, autoDay:day, creditedMonths:credited }]
+        : (p.incomes || []).filter(i => Number(i.amount) > 0);
+      return { ...p, usableCash: round2(cash), incomes };
+    });
+    if (bud > 0) setBudget(bud);
+    setOnboardDone(true);
+    showToast("All set! Add your first expense with the + button.");
   }
 
   // ── Category helpers ──────────────────────────────────────────────────────
@@ -2605,17 +3931,29 @@ export default function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const freezeData = useMemo(() => getFreezeData(shieldState), [shieldState, today]);
 
+  const yesterdayStr = useMemo(() => { const d = new Date(today + "T00:00:00"); d.setDate(d.getDate() - 1); return ymd(d); }, [today]);
+  const dayBeforeStr = useMemo(() => { const d = new Date(today + "T00:00:00"); d.setDate(d.getDate() - 2); return ymd(d); }, [today]);
+  // A freeze covers a missed yesterday, and only when that actually saves a
+  // streak (the day before was logged). Using one on "today" - the old
+  // behaviour - was just the same as logging a no-spend day.
+  const freezeTarget = !streak.loggedDates.includes(yesterdayStr) && streak.loggedDates.includes(dayBeforeStr) ? yesterdayStr : null;
+  const canFreeze = !!freezeTarget && freezeData.available > 0;
+  // The stored count only changes when something is logged, so a streak that
+  // lapsed days ago kept showing its old number. Show 0 once it's broken -
+  // unless yesterday can still be rescued with a freeze.
+  const sinceLast = streak.lastDate ? daysBetween(streak.lastDate, today) : Infinity;
+  const streakAlive = sinceLast <= 1 || (sinceLast === 2 && canFreeze);
+  const displayStreak = streakAlive ? streak : { ...streak, count: 0 };
+  const freezeHint = canFreeze ? `Missed ${formatDate(yesterdayStr)}? Use a freeze to keep your streak going.` : "";
+
   function activateFreeze() {
-    if (freezeData.available <= 0) { showToast("No freeze tokens - earn one every 7 days 🛡️"); return; }
-    if (todayLogged) { showToast("Already logged today - no freeze needed!"); return; }
+    if (freezeData.available <= 0) { showToast("No freeze tokens - you earn one every 7 days 🛡️"); return; }
+    if (!freezeTarget) { showToast("Freezes cover a missed yesterday - nothing to protect right now."); return; }
     const { currentMonth } = freezeData;
-    // Reset usedThisMonth if new month, then increment
     const usedThisMonth = shieldState.lastResetMonth === currentMonth ? (shieldState.usedThisMonth || 0) : 0;
-    const usedDates = [...(shieldState.usedDates || []), today];
-    setShieldState({ usedThisMonth: usedThisMonth + 1, lastResetMonth: currentMonth, usedDates });
-    // Log today to protect streak
-    setStreak(prev => updateStreak(prev, today));
-    showToast(`🛡️ Freeze used! Streak protected. ${freezeData.available - 1} left this month.`);
+    setShieldState({ usedThisMonth: usedThisMonth + 1, lastResetMonth: currentMonth, usedDates: [...(shieldState.usedDates || []), freezeTarget].slice(-60) });
+    setStreak(prev => updateStreak(prev, freezeTarget));
+    showToast(`🛡️ Freeze used on ${formatDate(freezeTarget)} - streak kept. ${freezeData.available - 1} left this month.`);
   }
 
   // ── Period selector state (Expenses tab) ─────────────────────────────────
@@ -2666,6 +4004,7 @@ export default function App() {
   const [filterMin, setFilterMin] = useState("");
   const [filterMax, setFilterMax] = useState("");
   const [showExpenseFilters, setShowExpenseFilters] = useState(false);
+  const [searchAllMonths, setSearchAllMonths] = useState(false);
   const expenseFiltersActive = expenseQuery.trim()!=="" || filterCat!=="all" || filterMin!=="" || filterMax!=="";
   function clearExpenseFilters() { setExpenseQuery(""); setFilterCat("all"); setFilterMin(""); setFilterMax(""); }
 
@@ -2675,20 +4014,22 @@ export default function App() {
     const q = expenseQuery.trim().toLowerCase();
     const min = filterMin!=="" ? Number(filterMin) : null;
     const max = filterMax!=="" ? Number(filterMax) : null;
-    return periodExpenses.filter(e => {
+    // With "All months" on, an active search looks through every month.
+    const base = searchAllMonths && (q || filterCat!=="all" || min!=null || max!=null) ? expenses : periodExpenses;
+    return base.filter(e => {
       if (q && !((e.note||"").toLowerCase().includes(q) || (e.category||"").toLowerCase().includes(q) || (e.trip||"").toLowerCase().includes(q))) return false;
       if (filterCat!=="all" && e.category!==filterCat) return false;
       if (min!=null && e.amount<min) return false;
       if (max!=null && e.amount>max) return false;
       return true;
     });
-  }, [periodExpenses, expenseQuery, filterCat, filterMin, filterMax]);
+  }, [periodExpenses, expenses, searchAllMonths, expenseQuery, filterCat, filterMin, filterMax]);
 
   // ── Derived / memoised ────────────────────────────────────────────────────
   // catTotals scoped to the selected period
   const catTotals = useMemo(() =>
-    periodExpenses.reduce((acc,e) => { acc[e.category]=(acc[e.category]||0)+e.amount; return acc; }, {}),
-  [periodExpenses]);
+    searchedExpenses.reduce((acc,e) => { acc[e.category]=(acc[e.category]||0)+e.amount; return acc; }, {}),
+  [searchedExpenses]);
 
   const { grouped, dailyTotal } = useMemo(() => groupByDate(searchedExpenses), [searchedExpenses]);
 
@@ -2732,8 +4073,45 @@ export default function App() {
   const percentUsed = budget > 0 ? Math.min((spent/budget)*100, 100) : 0;
 
   const recurringMonthly = useMemo(() =>
-    recurring.reduce((s,r) => s + toMonthlyAmount(r.amount, r.frequency), 0),
+    recurring.filter(r => !r.paused).reduce((s,r) => s + toMonthlyAmount(r.amount, r.frequency), 0),
   [recurring]);
+
+  // Per-category monthly limits (this month's spend vs limit).
+  const catLimitRows = useMemo(() => categories
+    .filter(c => Number(c.limit) > 0)
+    .map(c => {
+      const spent = expenses.filter(e => e.category === c.name && isInCurrentMonth(e.date)).reduce((s, e) => s + e.amount, 0);
+      return { name: c.name, limit: Number(c.limit), spent, pct: Math.round((spent / Number(c.limit)) * 100) };
+    })
+    .sort((a, b) => b.pct - a.pct),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [categories, expenses, today]);
+
+  // Spends that look like an untracked monthly bill: same note + category in
+  // 3+ different months, amounts within 15% of each other.
+  const recurringSuggestions = useMemo(() => {
+    const groups = {};
+    expenses.forEach(e => {
+      const note = (e.note || "").trim().toLowerCase().replace(/\s+/g, " ");
+      if (note.length < 3) return;
+      if (/\((monthly|weekly|yearly)\)$/.test(note) || / emi$/.test(note) || note.startsWith("split:")) return;  // already a bill/loan/split
+      const key = `${note}\u0001${e.category}`;
+      (groups[key] = groups[key] || []).push(e);
+    });
+    const existing = new Set(recurring.map(r => r.name.trim().toLowerCase()));
+    const out = [];
+    Object.entries(groups).forEach(([key, list]) => {
+      const months = new Set(list.map(e => e.date.slice(0, 7)));
+      if (months.size < 3) return;
+      const avg = list.reduce((s, e) => s + e.amount, 0) / list.length;
+      if (list.some(e => Math.abs(e.amount - avg) > avg * 0.15)) return;
+      const [note, category] = key.split("\u0001");
+      if (existing.has(note) || dismissedMap[`sugg:${key}`]) return;
+      const latest = [...list].sort((a, b) => b.date.localeCompare(a.date))[0];
+      out.push({ key, name: latest.note.trim(), category, amount: Math.round(avg), lastDate: latest.date, months: months.size });
+    });
+    return out.sort((a, b) => b.months - a.months).slice(0, 5);
+  }, [expenses, recurring, dismissedMap]);
 
   const monthlyIncome = useMemo(() =>
     (pot.incomes||[]).filter(i => i.active).reduce((s,i) => s + toMonthlyAmount(i.amount, i.frequency), 0),
@@ -2745,7 +4123,21 @@ export default function App() {
   const goldValue = useMemo(() => (Number(pot.goldGrams)||0)*(Number(pot.goldRate)||0), [pot.goldGrams, pot.goldRate]);
   const totalBankBalance = banks.reduce((s,b) => s+(Number(b.balance)||0), 0);
   const usableTotal = (Number(pot.usableCash)||0) + totalBankBalance;
-  const netWorthTotal = usableTotal + (Number(pot.savings)||0) + (Number(pot.investments)||0) + goldValue;
+  // Card dues are money already spent but not yet paid - a liability.
+  const cardDues = cards.reduce((s,c) => s + (Number(c.outstanding)||0), 0);
+  const netWorthTotal = usableTotal + (Number(pot.savings)||0) + (Number(pot.investments)||0) + goldValue - cardDues;
+  const [nwHistory, setNwHistory] = useState(() => asObject(storageGet(KEYS.NW_HISTORY, {})));
+  useEffect(() => { storageSetDebounced(KEYS.NW_HISTORY, nwHistory); }, [nwHistory]);
+  useEffect(() => {
+    const key = today.slice(0, 7), v = Math.round(netWorthTotal);
+    setNwHistory(h => {
+      if (h[key] === v) return h;
+      const n = { ...h, [key]: v };
+      const ks = Object.keys(n).sort();
+      while (ks.length > 36) delete n[ks.shift()];
+      return n;
+    });
+  }, [netWorthTotal, today]);
 
   const extrasThisMonth = useMemo(() =>
     (pot.extras||[]).filter(e => isInCurrentMonth(e.date)).reduce((s,e) => s+e.amount, 0),
@@ -2793,17 +4185,18 @@ export default function App() {
         const days = daysFromToday(r.nextDue);
         if (days > 3) return false;   // remind up to 3 days before (matches EMI window)
         if (dismissedMap[r.id] === today) return false;
-        const paidTM = (r.paid||[]).some(d => {
-          const pd = new Date(d+"T00:00:00");
-          return pd.getMonth()===istNow.getMonth() && pd.getFullYear()===istNow.getFullYear();
-        });
-        return !paidTM;
+        if (r.paused) return false;
+        // nextDue only advances when a bill is paid, so anything inside the
+        // window is genuinely unpaid. The old "paid this calendar month" check
+        // silenced weekly bills for the rest of the month after one payment.
+        return true;
       })
       .map(r => ({ id:r.id, name:r.name, amount:r.amount, daysUntil:daysFromToday(r.nextDue), dueDateStr:formatDate(r.nextDue), category:r.category }));
     const emiReminders = getEmiReminders(emis, today, dismissedMap);
-    return [...recurringReminders, ...emiReminders].sort((a, b) => a.daysUntil - b.daysUntil);
+    const cardReminders = getCardReminders(cards, today, dismissedMap);
+    return [...recurringReminders, ...emiReminders, ...cardReminders].sort((a, b) => a.daysUntil - b.daysUntil);
   },
-  [recurring, emis, dismissedMap, today, istNow]);
+  [recurring, emis, cards, dismissedMap, today, istNow]);
 
   function dismissReminder(id) { setDismissedMap(p => ({ ...p, [id]: today })); }
 
@@ -2814,6 +4207,8 @@ export default function App() {
   useEffect(() => { recurringRef.current = recurring; }, [recurring]);
   useEffect(() => { dismissedMapRef.current = dismissedMap; }, [dismissedMap]);
   useEffect(() => { emisRef.current = emis; }, [emis]);          // FIX: sync emis ref
+  const cardsRef = useRef(cards);
+  useEffect(() => { cardsRef.current = cards; }, [cards]);
   useEffect(() => {
     if (!notifEnabled) return;
     if (!("Notification" in window) || Notification.permission !== "granted") return;
@@ -2831,25 +4226,17 @@ export default function App() {
     } catch { /* storage unavailable - not fatal */ }
     if (localStorage.getItem(firedKey)) return;
 
-    const istNow2 = nowIST();
     const fired = [];
-    // FIX: the recurring list was fed in raw, so a bill already paid this month
-    // still produced a notification. Apply the same paid-this-month filter the
-    // on-screen reminders use.
-    const dueRecurring = recurringRef.current.filter(r => {
-      const paidThisMonth = (r.paid || []).some(d => {
-        const pd = new Date(d + "T00:00:00");
-        return pd.getMonth() === istNow2.getMonth() && pd.getFullYear() === istNow2.getFullYear();
-      });
-      return !paidThisMonth;
-    });
+    // A bill's nextDue only moves forward when it's paid, so anything inside
+    // the window below is genuinely unpaid.
+    const dueRecurring = recurringRef.current.filter(r => !r.paused);
 
-    [...dueRecurring, ...getEmiReminders(emisRef.current, today2, dismissedMapRef.current)].forEach(r => {
+    [...dueRecurring, ...getEmiReminders(emisRef.current, today2, dismissedMapRef.current), ...getCardReminders(cardsRef.current, today2, dismissedMapRef.current)].forEach(r => {
       const days = r.nextDue !== undefined ? daysFromToday(r.nextDue) : r.daysUntil;
       if (days === undefined || days > 3 || days < 0) return;
       if (dismissedMapRef.current && dismissedMapRef.current[r.id] === today2) return;
       const dueLabel = days === 0 ? "due today" : days === 1 ? "due tomorrow" : `due in ${days} days`;
-      const body = `₹${(r.amount||0).toLocaleString()} ${dueLabel}`;
+      const body = `₹${(r.amount||0).toLocaleString("en-IN")} ${dueLabel}`;
       try {
         new Notification(`mySpendr: ${r.name}`, {
           body, icon: "/favicon.ico",
@@ -2878,7 +4265,7 @@ export default function App() {
 
   // ── Expense CRUD ──────────────────────────────────────────────────────────
   function resetExpenseForm() {
-    setAmount(""); setNote(""); setDate(today); setEditingId(null); setDupWarning(false);
+    setAmount(""); setNote(""); setDate(today); setEditingId(null); setDupWarning(false); setPendingSplitLog(null);
     const def = banks.find(b=>b.isDefault) || banks[0];
     setPaySource(def ? `bank:${def.id}` : "bank:1");
   }
@@ -2937,7 +4324,7 @@ export default function App() {
 
     const moved = Number(removed.balance) || 0;
     showToast(moved > 0
-      ? `Removed — ₹${moved.toLocaleString()} moved to ${heir.name}`
+      ? `Removed — ₹${moved.toLocaleString("en-IN")} moved to ${heir.name}`
       : "Bank removed.");
   }
   function setDefaultBank(id) {
@@ -2948,7 +4335,8 @@ export default function App() {
     const num = Number(val)||0;
     if (num <= 0) return;
     setBanks(b => b.map(bk => bk.id===id ? { ...bk, balance: dir==="add" ? (Number(bk.balance)||0)+num : Math.max(0,(Number(bk.balance)||0)-num) } : bk));
-    showToast(`${dir==="add"?"+":"-"}₹${num.toLocaleString()} · ${banks.find(b=>b.id===id)?.name||"bank"}`);
+    logActivity({ kind:"adjust", [dir==="add" ? "to" : "from"]: `bank:${id}`, amount:num, note: dir==="add" ? "Manual add" : "Manual deduct" });
+    showToast(`${dir==="add"?"+":"-"}₹${num.toLocaleString("en-IN")} · ${banks.find(b=>b.id===id)?.name||"bank"}`);
   }
   // Total bank balance = sum of all bank accounts (declared above near usableTotal)
 
@@ -2958,7 +4346,10 @@ export default function App() {
     }
     const num = Number(amount);
     if (!editingId && !force) {
-      const dup = expenses.find(e => e.date===date && e.category===selCat && Number(e.amount)===num);
+      // In Travel mode the typed amount is foreign currency, so compare like with like.
+      const dup = travelMode.active
+        ? expenses.find(e => e.date===date && e.category===selCat && e.fxCurrency===travelMode.currency && Number(e.fxAmount)===num)
+        : expenses.find(e => e.date===date && e.category===selCat && !e.fxCurrency && Number(e.amount)===num);
       if (dup) { setDupWarning(true); return; }
     }
     setDupWarning(false);
@@ -2972,10 +4363,8 @@ export default function App() {
       const rate = isFx ? old.fxRate : null;
       const inrNum = isFx ? Math.round(num * rate) : num;
       // Refund old source, then deduct the new one (exactly once each)
-      if (old.paySource === "cash") setPot(p => refundPot(p, "cash", old.amount));
-      else setBanks(b => refundBank(b, old.paySource||"bank", old.amount));
-      if (paySource === "cash") setPot(p => deductPot(p, "cash", inrNum));
-      else setBanks(b => deductBank(b, paySource, inrNum));
+      refundSource(old.paySource || "bank", old.amount);
+      chargeSource(paySource, inrNum);
       setExpenses(p => p.map(e => e.id===editingId ? { ...e, amount:inrNum, category:selCat, note, date, paySource, trip: old.trip||null, fxCurrency: isFx?old.fxCurrency:null, fxAmount: isFx?num:null, fxRate: isFx?rate:null } : e));
       showToast("Updated!");
       // FIX: editing used to call logDay(date), which meant changing an old
@@ -2983,20 +4372,26 @@ export default function App() {
     } else {
       const isFx = travelMode.active;
       const inrNum = isFx ? Math.round(num * travelMode.rate) : num;
-      const srcName = paySource === "cash" ? "cash" : (resolveBank(paySource, banks)?.name || "bank");
+      const card = isCardSource(paySource) ? cards.find(c => `card:${c.id}` === paySource) : null;
+      const srcName = paySource === "cash" ? "cash" : card ? card.name : (resolveBank(paySource, banks)?.name || "bank");
+      // For a card, the "balance" is the credit still available on it.
       const currentBal = paySource === "cash"
         ? (Number(pot.usableCash)||0)
+        : card ? Math.max(0, (Number(card.limit)||0) - (Number(card.outstanding)||0))
         : (Number(resolveBank(paySource, banks)?.balance)||0);
-      if (paySource === "cash") setPot(p => deductPot(p,"cash",inrNum));
-      else setBanks(b => deductBank(b, paySource, inrNum));
+      chargeSource(paySource, inrNum);
       setExpenses(p => [...p, { id:uid(), amount:inrNum, category:selCat, note, date, paySource, trip: isFx ? (travelMode.tripName.trim()||"Trip") : null, fxCurrency: isFx?travelMode.currency:null, fxAmount: isFx?num:null, fxRate: isFx?travelMode.rate:null }]);
       // FIX: the low-balance warning used to be its own showToast() call
       // immediately overwritten by the success toast, so it was never visible.
-      showToast(isFx
-        ? `Added · ${getCurrency(travelMode.currency).symbol}${num.toLocaleString()} ≈ ₹${inrNum.toLocaleString()}`
-        : num > currentBal
-          ? `Added · ⚠️ only ₹${currentBal.toLocaleString()} was in ${srcName}`
-          : `Added · deducted from ${srcName}`);
+      const budgetNote = catBudgetNote(selCat, inrNum, date);
+      if (pendingSplitLog) setSplits(prev => prev.map(s => s.id===pendingSplitLog ? { ...s, shareLogged:true } : s));
+      showToast(budgetNote + (isFx
+        ? `Added · ${getCurrency(travelMode.currency).symbol}${num.toLocaleString("en-IN")} ≈ ₹${inrNum.toLocaleString("en-IN")}`
+        : inrNum > currentBal
+          ? (card
+              ? `Added · ⚠️ over ${srcName}'s limit (₹${currentBal.toLocaleString("en-IN")} was available)`
+              : `Added · ⚠️ only ₹${currentBal.toLocaleString("en-IN")} was in ${srcName}`)
+          : card ? `Added · charged to ${srcName}` : `Added · deducted from ${srcName}`));
       logDay(date);
     }
     setTab("home");
@@ -3009,22 +4404,20 @@ export default function App() {
   function deleteExpense(id) {
     const exp = expenses.find(e => e.id===id);
     if (!exp) return;
-    if (exp.paySource === "cash") setPot(p => refundPot(p, "cash", exp.amount));
-    else setBanks(b => refundBank(b, exp.paySource||"bank", exp.amount));
+    refundSource(exp.paySource || "bank", exp.amount);
     setExpenses(p => p.filter(e => e.id!==id));
     clearTimeout(undoTimer.current);
-    setPendingDelete({ item: exp });
+    setPendingDelete(prev => ({ items: [...(prev?.items || []), exp] }));
     undoTimer.current = setTimeout(() => setPendingDelete(null), 5000);
   }
   function undoDeleteExpense() {
-    if (!pendingDelete) return;
+    if (!pendingDelete || !pendingDelete.items.length) return;
     clearTimeout(undoTimer.current);
-    const exp = pendingDelete.item;
-    if (exp.paySource === "cash") setPot(p => deductPot(p, "cash", exp.amount));
-    else setBanks(b => deductBank(b, exp.paySource||"bank", exp.amount));
-    setExpenses(p => [...p, exp]);
+    const items = pendingDelete.items;
+    items.forEach(exp => chargeSource(exp.paySource || "bank", exp.amount));
+    setExpenses(p => [...p, ...items]);
     setPendingDelete(null);
-    showToast("Restored.");
+    showToast(items.length === 1 ? "Restored." : `Restored ${items.length} expenses.`);
   }
 
   // FIX: both of these skipped isValidAmount, so a mis-parsed voice/OCR figure
@@ -3038,9 +4431,8 @@ export default function App() {
     const inrNum = isFx ? Math.round(num * travelMode.rate) : num;
     const src = paySource || (banks.find(b=>b.isDefault) || banks[0] ? `bank:${(banks.find(b=>b.isDefault)||banks[0]).id}` : "cash");
     setExpenses(p => [...p, { id:uid(), amount:inrNum, category:cat, note:note||"", date:today, paySource:src, trip: isFx ? (travelMode.tripName.trim()||"Trip") : null, fxCurrency: isFx?travelMode.currency:null, fxAmount: isFx?num:null, fxRate: isFx?travelMode.rate:null }]);
-    if (src === "cash") setPot(p => deductPot(p, "cash", inrNum));
-    else setBanks(b => deductBank(b, src, inrNum));
-    logDay(today); showToast(`${label} expense added!`); setTab("expenses");
+    chargeSource(src, inrNum);
+    logDay(today); showToast(`${catBudgetNote(cat, inrNum, today)}${label} expense added!`); setTab("expenses");
   }
   function handleVoiceAdd(payload)   { quickAddExpense(payload, "Voice"); }
   function handleReceiptAdd(payload) { quickAddExpense(payload, "Receipt"); }
@@ -3051,7 +4443,7 @@ export default function App() {
     if (!rName.trim() || !isValidAmount(rAmount)) return;
     const nextDue = getNextDueDate(rDueDate, rFreq);
     const entry = { id:rEditId||uid(), name:rName.trim(), amount:Number(rAmount), category:rCat, frequency:rFreq, dueDate:rDueDate, nextDue, paid:[] };
-    if (rEditId) { setRecurring(p => p.map(r => r.id===rEditId ? { ...entry, paid:r.paid } : r)); showToast("Updated!"); }
+    if (rEditId) { setRecurring(p => p.map(r => r.id===rEditId ? { ...entry, paid:r.paid, lastPaidFor:r.lastPaidFor } : r)); showToast("Updated!"); }
     else { setRecurring(p => [...p, entry]); showToast("Recurring added!"); }
     resetRForm();
   }
@@ -3059,44 +4451,130 @@ export default function App() {
   function deleteRecurring(id) { setRecurring(p => p.filter(r => r.id!==id)); showToast("Removed."); }
   function markPaid(r, source="bank") {
     const pd = today;
-    // FIX: markPaid had no already-paid guard (unlike payEmi), so paying the
-    // same bill from the reminder banner and again from the list double-logged
-    // the expense and deducted twice.
-    if ((r.paid||[]).includes(pd)) { showToast("Already paid today!"); return; }
+    const dueNow = r.nextDue || r.dueDate || pd;
+    // Double-pay guard: a cycle can be paid once it's within 3 days of its due
+    // date (or overdue), or any time if the previous cycle is still unpaid.
+    if (daysFromToday(dueNow) > 3 && recurPaidThisCycle(r) &&
+        !window.confirm(`${r.name} is already paid for this cycle. Pay the ${formatDate(dueNow)} payment early?`)) return;
     const def = banks.find(b=>b.isDefault) || banks[0];
     const src = source === "cash" ? "cash" : (def ? `bank:${def.id}` : "cash");
-    // FIX: nextDue used to be recomputed from *today*, so paying a 1st-of-month
-    // bill on the 3rd moved it to the 3rd, then the 5th, and so on - the due
-    // date drifted forward a little every cycle. Advance from the scheduled
-    // date instead so the cadence stays anchored.
-    const anchor = r.nextDue || r.dueDate || pd;
-    const nextDue = getNextDueDate(anchor, r.frequency);
+    // Advance exactly one period from the date being paid, keeping the bill's
+    // day of month. If several cycles were missed it stays overdue until each
+    // is paid, instead of jumping to "today".
+    const nextDue = stepDate(dueNow, r.frequency, recurAnchorDay(r));
     setExpenses(p => [...p, { id:uid(), amount:r.amount, category:r.category, note:`${r.name} (${r.frequency})`, date:pd, paySource:src }]);
-    setRecurring(p => p.map(item => item.id!==r.id ? item : { ...item, nextDue, paid:[...(item.paid||[]),pd] }));
-    if (src === "cash") setPot(p => deductPot(p, "cash", r.amount));
-    else setBanks(b => deductBank(b, src, r.amount));
+    setRecurring(p => p.map(item => item.id!==r.id ? item : { ...item, nextDue, lastPaidFor: dueNow, paid:[...(item.paid||[]), pd].slice(-36) }));
+    chargeSource(src, r.amount);
     setDismissedMap(prev => { const n={...prev}; delete n[r.id]; return n; });
-    logDay(pd); showToast(`${r.name} paid from ${source}!`);
+    logDay(pd); showToast(`${r.name} paid from ${src === "cash" ? "cash" : (def?.name || "bank")}!`);
+  }
+  function skipRecurring(r) {
+    const dueNow = r.nextDue || r.dueDate || today;
+    const next = stepDate(dueNow, r.frequency, recurAnchorDay(r));
+    if (!window.confirm(`Skip the ${formatDate(dueNow)} payment of ${r.name}? Nothing is deducted.`)) return;
+    setRecurring(p => p.map(x => x.id !== r.id ? x : { ...x, nextDue: next, skipped: [...(x.skipped || []), dueNow].slice(-24) }));
+    setDismissedMap(prev => { const n = { ...prev }; delete n[r.id]; return n; });
+    showToast(`Skipped · next due ${formatDate(next)}`);
+  }
+  // Paused bills drop out of reminders and the monthly commitment. Resuming
+  // moves the due date to the next upcoming one instead of showing every
+  // paused cycle as overdue.
+  function togglePauseRecurring(r) {
+    setRecurring(p => p.map(x => x.id !== r.id ? x : x.paused
+      ? { ...x, paused: false, nextDue: getNextDueDate(x.nextDue || x.dueDate, x.frequency) }
+      : { ...x, paused: true }));
+    showToast(r.paused ? `${r.name} resumed` : `${r.name} paused — no reminders until you resume`);
+  }
+  // Record an EMI paid outside the app (or before the old bug misfiled it)
+  // without deducting anything again.
+  function markEmiPaidOnly(loanId) {
+    const loan = emis.find(e => e.id === loanId);
+    if (!loan) return;
+    const monthKey = getEmiDueMonth(loan, today);
+    const [yy, mm] = monthKey.split("-");
+    const label = `${MONTH_LABELS[Number(mm) - 1]} ${yy}`;
+    if (!window.confirm(`Mark the ${label} EMI for ${loan.name} as already paid? No money will be deducted.`)) return;
+    setEmis(prev => prev.map(e => e.id !== loan.id ? e : { ...e, paidMonths: [...(e.paidMonths || []), monthKey] }));
+    setDismissedMap(prev => { const n = { ...prev }; delete n[`emi-${loan.id}`]; return n; });
+    showToast(`${label} EMI marked as paid`);
+  }
+  // Single EMI payment path for the Loans tab and the reminder banners. Pays
+  // the oldest unpaid month first, so a missed month is settled before the
+  // current one instead of silently disappearing.
+  function payEmiLoan(loanId, source = "bank") {
+    const loan = emis.find(e => e.id === loanId);
+    if (!loan) return;
+    if ((loan.paidMonths||[]).length >= Number(loan.tenure)) { showToast("This loan is already fully repaid."); return; }
+    const monthKey = getEmiDueMonth(loan, today);
+    if (monthKey > today.slice(0,7)) { showToast("This month's EMI is already paid!"); return; }
+    const def = banks.find(b=>b.isDefault) || banks[0];
+    const src = source === "cash" ? "cash" : (def ? `bank:${def.id}` : "cash");
+    setEmis(prev => prev.map(e => e.id!==loan.id ? e : { ...e, paidMonths:[...(e.paidMonths||[]), monthKey] }));
+    setExpenses(prev => [...prev, { id:uid(), amount:loan.emi, category:"Bills", note:`${loan.name} EMI`, date:today, paySource:src }]);
+    chargeSource(src, loan.emi);
+    setDismissedMap(prev => { const n = { ...prev }; delete n[`emi-${loan.id}`]; return n; });
+    logDay(today);
+    const [yy, mm] = monthKey.split("-");
+    showToast(`₹${loan.emi.toLocaleString("en-IN")} EMI paid for ${MONTH_LABELS[Number(mm)-1]} ${yy}`);
   }
   function payFromReminder(item, source) {
-    if (item.isEmi) {
-      // Pay the EMI loan directly
-      const loan = emis.find(e => e.id === item.loanId);
-      if (!loan) return;
-      const monthKey = today.slice(0,7);
-      if ((loan.paidMonths||[]).includes(monthKey)) { showToast("Already paid this month!"); return; }
-      // FIX: no tenure guard - a fully repaid loan could keep taking payments.
-      if ((loan.paidMonths||[]).length >= Number(loan.tenure)) { showToast("This loan is already fully repaid."); return; }
-      const def = banks.find(b=>b.isDefault) || banks[0];
-      const src = source === "cash" ? "cash" : (def ? `bank:${def.id}` : "cash");
-      setEmis(prev => prev.map(e => e.id!==loan.id?e:{ ...e, paidMonths:[...(e.paidMonths||[]),monthKey] }));
-      setExpenses(prev => [...prev, { id:uid(), amount:loan.emi, category:"Bills", note:`${loan.name} EMI`, date:today, paySource:src }]);
-      if (src === "cash") setPot(p => deductPot(p, "cash", loan.emi));
-      else setBanks(b => deductBank(b, src, loan.emi));
-      logDay(today); showToast(`₹${loan.emi.toLocaleString()} EMI paid!`);
+    if (item.isCard) {
+      // Card bills can be paid in part or in full, so instead of guessing an
+      // amount, open the card's pay panel.
+      if (simpleMode || travelMode.active) { showToast("Switch off Simple/Travel mode, then pay from Bills → Cards."); return; }
+      setFocusCardId(item.cardId); setBillsSubTab("cards"); setTab("bills");
       return;
     }
+    if (item.isEmi) { payEmiLoan(item.loanId, source); return; }
     const r = recurring.find(x => x.id===item.id); if (r) markPaid(r, source);
+  }
+
+  // ── Recurring suggestions ─────────────────────────────────────────────────
+  function adoptSuggestion(s) {
+    setREditId(null); setRName(s.name); setRAmount(String(s.amount));
+    setRCat(categories.some(c => c.name === s.category) ? s.category : (categories[0]?.name || ""));
+    setRFreq("Monthly"); setRDueDate(getNextDueDate(s.lastDate, "Monthly")); setShowRForm(true);
+  }
+  function dismissSuggestion(s) { setDismissedMap(p => ({ ...p, [`sugg:${s.key}`]: "never" })); }
+
+  // ── Credit card bill payment ──────────────────────────────────────────────
+  // Moves money out of a bank/cash and into the card, in part or in full.
+  // Deliberately not an expense: the purchases were already counted when they
+  // were charged to the card. Returns true on success so the panel can close.
+  function payCardBill(cardId, rawAmount, source) {
+    const card = cards.find(c => c.id === cardId);
+    if (!card) return false;
+    const out = Number(card.outstanding) || 0;
+    if (out <= 0) { showToast("Nothing due on this card."); return false; }
+    if (!isValidAmount(rawAmount)) { showToast("Enter an amount to pay."); return false; }
+    const fromCash = source === "cash";
+    const bank = fromCash ? null : resolveBank(source, banks);
+    if (!fromCash && !bank) { showToast("Pick an account to pay from."); return false; }
+    const available = fromCash ? (Number(pot.usableCash)||0) : (Number(bank.balance)||0);
+    const srcName = fromCash ? "cash" : bank.name;
+    const amt = Math.min(Number(rawAmount), out);   // never overpay the card
+    if (amt > available) { showToast(`Only ₹${available.toLocaleString("en-IN")} available in ${srcName}.`); return false; }
+
+    const cycle = getCardNextDueDate(card, today).slice(0, 7);
+    const paidBefore = cardPaidInCycle(card, cycle);
+    // Minimum is judged against the bill as it stood before this cycle's payments.
+    const metMin = paidBefore + amt >= cardMinDue(out + paidBefore);
+    const realSrc = fromCash ? "cash" : `bank:${bank.id}`;
+
+    if (fromCash) setPot(p => deductPot(p, "cash", amt));
+    else setBanks(b => deductBank(b, realSrc, amt));
+    setCards(cs => cs.map(c => c.id !== cardId ? c : {
+      ...c,
+      outstanding: Math.max(0, (Number(c.outstanding)||0) - amt),
+      payments: [...(c.payments||[]), { id:uid(), amount:amt, date:today, source:realSrc, cycle }].slice(-60),
+      minMetMonths: metMin && !(c.minMetMonths||[]).includes(cycle) ? [...(c.minMetMonths||[]), cycle] : (c.minMetMonths||[]),
+    }));
+    setDismissedMap(prev => { const n = { ...prev }; delete n[`cc-${cardId}`]; return n; });
+    logActivity({ kind:"card", from: realSrc, to: `card:${cardId}`, amount: amt, note: amt >= out ? "Paid in full" : "Part payment" });
+    showToast(amt >= out
+      ? `💳 ${card.name} paid in full!`
+      : `₹${amt.toLocaleString("en-IN")} paid to ${card.name} · ₹${(out - amt).toLocaleString("en-IN")} left`);
+    return true;
   }
 
   // ── Budget ────────────────────────────────────────────────────────────────
@@ -3119,11 +4597,59 @@ export default function App() {
   // avoids re-rendering on every keystroke entirely, so the browser handles the
   // cursor natively and typing behaves normally.
   function addCategory() {
-    const name = (newCatInputRef.current?.value || "").trim();
-    if (!name || categories.find(c => c.name===name)) { showToast("Name is empty or already exists."); return; }
-    setCategories(p => [...p, { name, colorIdx: p.length % CAT_PALETTE.length, excludeFromBudget: false }]);
+    const name = (newCatInputRef.current?.value || "").trim().replace(/\s+/g, " ");
+    if (!name) { showToast("Type a category name first."); newCatInputRef.current?.focus(); return; }
+    if (name.length > 30) { showToast("Keep it under 30 characters."); return; }
+    // Case-insensitive: phone keyboards auto-capitalise, so "fuel" and "Fuel"
+    // used to become two separate categories.
+    const existing = categories.find(c => c.name.toLowerCase() === name.toLowerCase());
+    if (existing) {
+      setSelCat(existing.name);
+      if (newCatInputRef.current) newCatInputRef.current.value = "";
+      setAddingCat(false);
+      showToast(`"${existing.name}" already exists — selected it`);
+      return;
+    }
+    setCategories(p => {
+      // Give it a colour no other category is using, when one is free.
+      const used = new Set(p.map(c => c.colorIdx % CAT_PALETTE.length));
+      const free = CAT_PALETTE.findIndex((_, i) => !used.has(i));
+      return sortCategories([...p, { name, colorIdx: free >= 0 ? free : p.length % CAT_PALETTE.length, excludeFromBudget:false, limit:0 }]);
+    });
+    // Select it straight away - before, the form stayed on the old category,
+    // so the next expense was quietly saved under the wrong one.
+    setSelCat(name);
     if (newCatInputRef.current) newCatInputRef.current.value = "";
-    setAddingCat(false); showToast("Category added!");
+    setAddingCat(false);
+    showToast(`"${name}" added and selected`);
+  }
+
+  function setCatLimit(catName, raw) {
+    const s = String(raw).trim();
+    const n = s === "" ? 0 : Number(s);
+    if (!Number.isFinite(n) || n < 0 || n > MAX_AMOUNT) { showToast("Enter a valid monthly limit."); return; }
+    setCategories(p => p.map(c => c.name===catName ? { ...c, limit:n } : c));
+    showToast(n ? `${catName} limit: ₹${n.toLocaleString("en-IN")}/month` : `${catName} limit removed`);
+  }
+
+  // Renames everywhere the name is used: past expenses, bills, open forms.
+  function renameCategory(oldName) {
+    if (oldName === "Others") { showToast("The Others category can't be renamed."); return; }
+    const raw = window.prompt(`Rename "${oldName}" to:`, oldName);
+    if (raw === null) return;
+    const name = raw.trim();
+    if (!name || name === oldName) return;
+    if (name.length > 30) { showToast("Keep it under 30 characters."); return; }
+    if (categories.some(c => c.name !== oldName && c.name.toLowerCase() === name.toLowerCase())) { showToast("A category with that name already exists."); return; }
+    const count = expenses.filter(e => e.category === oldName).length;
+    setCategories(p => sortCategories(p.map(c => c.name === oldName ? { ...c, name } : c)));
+    setExpenses(p => p.map(e => e.category === oldName ? { ...e, category: name } : e));
+    setRecurring(p => p.map(r => r.category === oldName ? { ...r, category: name } : r));
+    if (selCat === oldName) setSelCat(name);
+    if (rCat === oldName) setRCat(name);
+    if (filterCat === oldName) setFilterCat(name);
+    if (drillCat === oldName) setDrillCat(name);
+    showToast(`Renamed to "${name}" · ${count} expense${count === 1 ? "" : "s"} updated`);
   }
 
   function toggleCatBudgetExclusion(catName) {
@@ -3139,7 +4665,7 @@ export default function App() {
     setCategories(prev => {
       const rest = prev.filter(c => c.name !== catName);
       const hasOthers = rest.some(c => c.name === "Others");
-      return hasOthers ? rest : [...rest, { name:"Others", colorIdx: rest.length % CAT_PALETTE.length, excludeFromBudget:false }];
+      return sortCategories(hasOthers ? rest : [...rest, { name:"Others", colorIdx: rest.length % CAT_PALETTE.length, excludeFromBudget:false }]);
     });
     setExpenses(prev => prev.map(e => {
       if (e.category !== catName) return e;
@@ -3264,6 +4790,24 @@ export default function App() {
   function resetSplitForm() {
     setSplitTitle(""); setSplitItems([]); resetItemDraft(); setItemPaidBy("me"); setItemParticipantIds([]); setSplitResult(null);
   }
+  // Your own cost from a split: your slice of every item you were part of,
+  // whoever paid for it. That's what belongs in your budget.
+  function mySplitShare(s) {
+    const total = (s.items || []).reduce((sum, it) => {
+      const ps = [...new Set(it.participantIds || [])];
+      return ps.includes("me") ? sum + (Number(it.amount) || 0) / ps.length : sum;
+    }, 0);
+    return Math.round(total * 100) / 100;
+  }
+  function logSplitShare(s) {
+    resetExpenseForm();
+    setAmount(String(mySplitShare(s)));
+    setNote(`Split: ${s.title}`);
+    setDate(s.date && s.date <= today ? s.date : today);
+    setPendingSplitLog(s.id);
+    setTab("scanvoice");
+    showToast("Pick a category and pay source, then add.");
+  }
   function deleteSplit(id) {
     setSplits(prev => prev.filter(s => s.id!==id));
     setSplitDeleteConfirm(null);
@@ -3277,7 +4821,8 @@ export default function App() {
     const num = Number(val)||0;
     if (!(num > 0) || !mode) return;
     setPot(p => ({ ...p, [field]: mode==="add" ? (Number(p[field])||0)+num : Math.max(0,(Number(p[field])||0)-num) }));
-    showToast(`${mode==="add"?"+":"-"}₹${num.toLocaleString()} cash`);
+    logActivity({ kind:"adjust", [mode==="add" ? "to" : "from"]: "cash", amount:num, note: mode==="add" ? "Manual add" : "Manual deduct" });
+    showToast(`${mode==="add"?"+":"-"}₹${num.toLocaleString("en-IN")} cash`);
   }
   // FIX: this used to subtract the delta from `pot.usableBank` - a field that
   // nothing reads, because `usableTotal` is derived from the `banks` array.
@@ -3286,71 +4831,103 @@ export default function App() {
   // default bank account, and the transfer is capped at what's actually there.
   function updateNWField(field, val) {
     const newVal = Math.max(0, Number(val)||0);
+    const label = field === "savings" ? "Savings" : "Investments";
     // Savings underpins the goal allocations - letting it drop below the
     // committed total would make goals claim money that no longer exists.
     if (field === "savings" && newVal < allocatedToGoals) {
-      showToast(`₹${allocatedToGoals.toLocaleString()} is committed to goals — release a goal first.`);
-      return;
+      showToast(`₹${allocatedToGoals.toLocaleString("en-IN")} is committed to goals — release a goal first.`);
+      return false;
     }
     const diff = newVal - (Number(pot[field])||0);
-    if (diff === 0) { setPot(p => ({ ...p, [field]: newVal })); return; }
+    if (diff === 0) return true;
     const def = banks.find(b=>b.isDefault) || banks[0];
-    if (!def) { setPot(p => ({ ...p, [field]: newVal })); return; }
+    if (!def) { setPot(p => ({ ...p, [field]: newVal })); return true; }
     const available = Number(def.balance)||0;
     if (diff > 0 && diff > available) {
-      showToast(`Only ₹${available.toLocaleString()} available in ${def.name}`);
-      return;
+      showToast(`Only ₹${available.toLocaleString("en-IN")} available in ${def.name}`);
+      return false;
     }
     setPot(p => ({ ...p, [field]: newVal }));
     setBanks(b => b.map(bk => bk.id===def.id
       ? { ...bk, balance: Math.max(0, (Number(bk.balance)||0) - diff) }
       : bk));
+    logActivity({ kind:"move", from: diff > 0 ? `bank:${def.id}` : label, to: diff > 0 ? label : `bank:${def.id}`, amount: Math.abs(diff), note: label });
+    showToast(diff > 0
+      ? `₹${diff.toLocaleString("en-IN")} moved from ${def.name} to ${label}`
+      : `₹${(-diff).toLocaleString("en-IN")} moved from ${label} back to ${def.name}`);
+    return true;
+  }
+  // The field used to transfer money on every keystroke (typing 50000 moved
+  // 5, 50, 500…), and backspacing below the goal-committed amount was blocked
+  // mid-edit. Now it's a draft that only moves money on Save.
+  function commitNW(field) {
+    const v = nwDraft[field];
+    if (v === undefined) return;
+    if (updateNWField(field, v)) setNwDraft(d => { const n = { ...d }; delete n[field]; return n; });
   }
 
+  // ── Salary auto-credit ────────────────────────────────────────────────────
+  // Monthly incomes with an auto-credit day are credited to the default bank
+  // once that day arrives. The ref stops a double credit if the effect runs
+  // twice before state settles (e.g. React StrictMode in development).
+  const autoCreditedRef = useRef(new Set());
+  useEffect(() => {
+    const monthKey = today.slice(0,7);
+    const dayNum = Number(today.slice(8,10));
+    const due = (pot.incomes||[]).filter(i =>
+      i.active && i.frequency === "Monthly" && Number(i.autoDay) > 0 && dayNum >= Number(i.autoDay) &&
+      !(i.creditedMonths||[]).includes(monthKey) && !autoCreditedRef.current.has(`${i.id}:${monthKey}`));
+    if (due.length === 0) return;
+    const def = banks.find(b=>b.isDefault) || banks[0];
+    if (!def) return;
+    due.forEach(i => autoCreditedRef.current.add(`${i.id}:${monthKey}`));
+    const total = due.reduce((s,i) => s + (Number(i.amount)||0), 0);
+    setBanks(b => b.map(bk => bk.id===def.id ? { ...bk, balance:(Number(bk.balance)||0)+total } : bk));
+    setPot(p => ({ ...p, incomes:(p.incomes||[]).map(i => due.some(d => d.id===i.id) ? { ...i, creditedMonths:[...(i.creditedMonths||[]), monthKey] } : i) }));
+    showToast(`₹${total.toLocaleString("en-IN")} auto-credited to ${def.name} (${due.map(i => i.label).join(", ")})`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [today, pot.incomes]);
+
   // ── Income / extras ───────────────────────────────────────────────────────
-  function resetIncomeForm() { setIncName(""); setIncAmt(""); setIncFreq("Monthly"); setIncEditId(null); setShowIncomeForm(false); }
+  function resetIncomeForm() { setIncName(""); setIncAmt(""); setIncFreq("Monthly"); setIncAutoDay(""); setIncEditId(null); setShowIncomeForm(false); }
   function saveIncome() {
     if (!incName.trim() || !isValidAmount(incAmt)) return;
     const num = Number(incAmt);
-    const def = banks.find(b=>b.isDefault) || banks[0];
+    const autoDay = incFreq === "Monthly" ? Math.max(0, Math.min(28, Math.round(Number(incAutoDay) || 0))) : 0;
     if (incEditId) {
-      const existing = (pot.incomes||[]).find(i => i.id===incEditId);
-      // FIX: the entry hardcoded `active: true`, so editing a paused income
-      // silently un-paused it.
-      const entry = { id:incEditId, label:incName.trim(), amount:num, frequency:incFreq, active: existing ? existing.active !== false : true };
-      setPot(p => ({ ...p, incomes:(p.incomes||[]).map(i => i.id===incEditId?entry:i) }));
-      // FIX: adding an income credited the bank but editing the amount didn't,
-      // so the two drifted apart. Apply the difference.
-      const delta = num - (Number(existing?.amount)||0);
-      if (def && delta !== 0) {
-        setBanks(b => b.map(bk => bk.id===def.id ? { ...bk, balance:Math.max(0,(Number(bk.balance)||0)+delta) } : bk));
-      }
+      // Editing changes future credits only. It never touches the bank: money
+      // already received stays received (the old code pushed the difference
+      // into the bank on every edit).
+      setPot(p => ({ ...p, incomes:(p.incomes||[]).map(i => i.id!==incEditId ? i : { ...i, label:incName.trim(), amount:num, frequency:incFreq, autoDay }) }));
       showToast("Updated!");
     } else {
-      const entry = { id:uid(), label:incName.trim(), amount:num, frequency:incFreq, active:true };
-      setPot(p => ({ ...p, incomes:[...(p.incomes||[]),entry] }));
-      // Credit the income to the default bank (net worth follows automatically)
-      if (def) {
+      const monthKey = today.slice(0,7);
+      const def = banks.find(b=>b.isDefault) || banks[0];
+      // With an auto-credit day still ahead this month, let the scheduler credit it then.
+      const waitForAuto = autoDay > 0 && Number(today.slice(8,10)) < autoDay;
+      const creditNow = !!def && !waitForAuto;
+      const id = uid();
+      // Crediting on add now also marks the month, so the Credit button can't
+      // add the same salary a second time.
+      const entry = { id, label:incName.trim(), amount:num, frequency:incFreq, active:true, autoDay, creditedMonths: creditNow ? [monthKey] : [] };
+      setPot(p => ({ ...p, incomes:[...(p.incomes||[]), entry] }));
+      if (creditNow) {
+        autoCreditedRef.current.add(`${id}:${monthKey}`);
         setBanks(b => b.map(bk => bk.id===def.id ? { ...bk, balance:(Number(bk.balance)||0)+num } : bk));
-        showToast(`₹${num.toLocaleString()} income credited to ${def.name}!`);
+        showToast(`₹${num.toLocaleString("en-IN")} credited to ${def.name} for this month`);
       } else {
-        showToast("Income added!");
+        showToast(waitForAuto ? `Income added · auto-credits on day ${autoDay}` : "Income added!");
       }
     }
     resetIncomeForm();
   }
-  // FIX: adding an income credited the bank, but deleting one left the money
-  // behind - the opposite of how extras already behaved.
+  // Removing an income source only stops future credits; money already
+  // received stays in the bank (it used to be pulled back out).
   function deleteIncome(id) {
-    const inc = (pot.incomes||[]).find(i => i.id===id);
     setPot(p => ({ ...p, incomes:(p.incomes||[]).filter(i => i.id!==id) }));
-    const def = banks.find(b=>b.isDefault) || banks[0];
-    if (inc && def) {
-      setBanks(b => b.map(bk => bk.id===def.id ? { ...bk, balance:Math.max(0,(Number(bk.balance)||0)-(Number(inc.amount)||0)) } : bk));
-    }
-    showToast("Removed.");
+    showToast("Income removed · money already credited stays in your bank");
   }
-  function editIncome(inc) { setIncEditId(inc.id); setIncName(inc.label); setIncAmt(inc.amount); setIncFreq(inc.frequency); setShowIncomeForm(true); }
+  function editIncome(inc) { setIncEditId(inc.id); setIncName(inc.label); setIncAmt(inc.amount); setIncFreq(inc.frequency); setIncAutoDay(inc.autoDay ? String(inc.autoDay) : ""); setShowIncomeForm(true); }
   // FIX: this had no guard at all, so the button could be tapped repeatedly to
   // credit the same salary over and over. One credit per income per month.
   function creditIncome(inc) {
@@ -3360,7 +4937,7 @@ export default function App() {
     if (!def) { showToast("Add a bank account first."); return; }
     setBanks(b => b.map(bk => bk.id===def.id ? { ...bk, balance:(Number(bk.balance)||0)+(Number(inc.amount)||0) } : bk));
     setPot(p => ({ ...p, incomes:(p.incomes||[]).map(i => i.id!==inc.id ? i : { ...i, creditedMonths:[...(i.creditedMonths||[]), monthKey] }) }));
-    showToast(`₹${Number(inc.amount).toLocaleString()} credited to ${def.name}!`);
+    showToast(`₹${Number(inc.amount).toLocaleString("en-IN")} credited to ${def.name}!`);
   }
   function saveExtra() {
     if (!extraLabel.trim() || !isValidAmount(extraAmt)) return;
@@ -3369,7 +4946,7 @@ export default function App() {
     setPot(p => ({ ...p, extras:[...(p.extras||[]),entry] }));
     if (def) setBanks(b => b.map(bk => bk.id===def.id ? { ...bk, balance:(Number(bk.balance)||0)+Number(extraAmt) } : bk));
     setExtraLabel(""); setExtraAmt(""); setExtraDate(today); setShowExtraForm(false);
-    showToast(`₹${Number(extraAmt).toLocaleString()} added to ${def?.name||"bank"}!`);
+    showToast(`₹${Number(extraAmt).toLocaleString("en-IN")} added to ${def?.name||"bank"}!`);
   }
   function deleteExtra(id) {
     const ex = (pot.extras||[]).find(e => e.id===id);
@@ -3412,7 +4989,7 @@ export default function App() {
       const def = banks.find(b => b.isDefault) || banks[0];
       setPot(p => ({ ...p, savings: Math.max(0, (Number(p.savings)||0) - parked) }));
       if (def) setBanks(b => b.map(bk => bk.id===def.id ? { ...bk, balance:(Number(bk.balance)||0)+parked } : bk));
-      showToast(`Goal removed — ₹${parked.toLocaleString()} returned to ${def?.name || "your bank"}`);
+      showToast(`Goal removed — ₹${parked.toLocaleString("en-IN")} returned to ${def?.name || "your bank"}`);
     } else {
       showToast("Goal removed.");
     }
@@ -3449,6 +5026,7 @@ export default function App() {
       savings: (Number(p.savings)||0) + amt,
     }));
     if (!fromCash) setBanks(b => deductBank(b, source, amt));
+    logActivity({ kind:"goal", from: source, to: `Goal: ${g.name}`, amount: amt, note: "Set aside" });
     setGoals(prev => prev.map(x => x.id!==goalId ? x : {
       ...x,
       saved: (Number(x.saved)||0) + amt,
@@ -3459,7 +5037,7 @@ export default function App() {
     const trimmed = amt < wanted;
     showToast(hit
       ? `🎯 ${g.name} fully funded!`
-      : `₹${amt.toLocaleString()} set aside${trimmed ? ` (capped by ${srcName})` : ""}`);
+      : `₹${amt.toLocaleString("en-IN")} set aside${trimmed ? ` (capped by ${srcName})` : ""}`);
     setGoalFundAmt("");
   }
 
@@ -3484,8 +5062,9 @@ export default function App() {
       savings: Math.max(0, (Number(p.savings)||0) - amt),
     }));
     if (!toCash) setBanks(b => refundBank(b, dest, amt));
+    logActivity({ kind:"goal", from: `Goal: ${g.name}`, to: dest, amount: amt, note: "Taken out" });
 
-    showToast(`₹${amt.toLocaleString()} moved back to ${toCash ? "cash" : (resolveBank(dest, banks)?.name || "your bank")}`);
+    showToast(`₹${amt.toLocaleString("en-IN")} moved back to ${toCash ? "cash" : (resolveBank(dest, banks)?.name || "your bank")}`);
     setGoalFundAmt("");
   }
 
@@ -3498,7 +5077,7 @@ export default function App() {
   }
 
   // ── PIN / biometrics ──────────────────────────────────────────────────────
-  function resetPin() { storageRemove(KEYS.PIN); storageRemove(KEYS.BIO_CRED); setUnlocked(false); showToast("PIN cleared - set a new one on next open"); }
+  function resetPin() { storageRemove(KEYS.PIN); storageRemove(KEYS.BIO_CRED); storageRemove(KEYS.PIN_SKIP); setUnlocked(false); }
   function resetBiometric() { storageRemove(KEYS.BIO_CRED); showToast("Biometrics removed"); }
 
   // ── Backup & restore ─────────────────────────────────────────────────────
@@ -3508,24 +5087,8 @@ export default function App() {
   // back to localStorage and reloads so every useState(() => storageGet(...))
   // initializer picks up the restored data fresh.
   function exportData() {
-    try {
-      const data = {};
-      Object.values(KEYS).forEach(k => {
-        const raw = localStorage.getItem(k);
-        if (raw !== null) data[k] = raw;
-      });
-      const payload = { app:"mySpendr", version:3, exportedAt:new Date().toISOString(), data };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type:"application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = `myspendr-backup-${new Date().toISOString().slice(0,10)}.json`;
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      showToast("Backup downloaded!");
-    } catch (e) {
-      console.warn("[backup] export failed:", e.message);
-      showToast("Couldn't create backup.");
-    }
+    try { downloadBackup(); setBackupMeta(m => ({ ...m, lastBackup: Date.now() })); showToast("Backup downloaded!"); }
+    catch (e) { console.warn("[backup] export failed:", e.message); showToast("Couldn't create backup."); }
   }
   const importInputRef = useRef(null);
   function triggerImport() { importInputRef.current?.click(); }
@@ -3533,22 +5096,27 @@ export default function App() {
     const file = e.target.files && e.target.files[0];
     e.target.value = ""; // reset so picking the same file again still fires onChange
     if (!file) return;
+    if (file.size > 20 * 1024 * 1024) { showToast("That file is too large to be a mySpendr backup."); return; }
     const reader = new FileReader();
     reader.onload = () => {
-      try {
-        const parsed = JSON.parse(reader.result);
-        const data = parsed && typeof parsed === "object" ? parsed.data : null;
-        if (!data || typeof data !== "object") { showToast("That doesn't look like a mySpendr backup."); return; }
-        Object.values(KEYS).forEach(k => {
-          if (Object.prototype.hasOwnProperty.call(data, k)) {
-            try { localStorage.setItem(k, data[k]); } catch { /* ignore single-key failure */ }
-          }
-        });
-        showToast("Restored! Reloading…");
-        setTimeout(() => window.location.reload(), 700);
-      } catch (err) {
-        showToast("Couldn't read that file.");
-      }
+      let parsed;
+      try { parsed = JSON.parse(reader.result); } catch { showToast("Couldn't read that file."); return; }
+      const data = parsed && typeof parsed === "object" && parsed.app === "mySpendr" ? parsed.data : null;
+      if (!data || typeof data !== "object") { showToast("That doesn't look like a mySpendr backup."); return; }
+      // Only known keys whose values are valid JSON. The sanitizers still
+      // reshape everything on the next load.
+      const usable = Object.values(KEYS).filter(k => {
+        if (BACKUP_EXCLUDE.has(k) || !Object.prototype.hasOwnProperty.call(data, k) || typeof data[k] !== "string") return false;
+        try { JSON.parse(data[k]); return true; } catch { return false; }
+      });
+      if (usable.length === 0) { showToast("No usable data in that backup."); return; }
+      const when = parsed.exportedAt ? new Date(parsed.exportedAt).toLocaleDateString() : "an unknown date";
+      if (!window.confirm(`Restore the backup from ${when}? It replaces everything on this device.`)) return;
+      // Pending debounced saves would otherwise overwrite the restored data.
+      Object.keys(_saveTimers).forEach(k => clearTimeout(_saveTimers[k]));
+      usable.forEach(k => { try { localStorage.setItem(k, data[k]); } catch { /* skip one bad key */ } });
+      showToast("Restored! Reloading…");
+      setTimeout(() => window.location.reload(), 700);
     };
     reader.onerror = () => showToast("Couldn't read that file.");
     reader.readAsText(file);
@@ -3593,11 +5161,96 @@ export default function App() {
   const dupWarningBanner = dupWarning && (
     <div style={{ display:"flex",alignItems:"center",gap:8,padding:"8px 10px",borderRadius:10,background:dark?"rgba(245,158,11,0.12)":"#fffbeb",border:`1px solid ${dark?"rgba(245,158,11,0.3)":"#fde68a"}`,marginBottom:10 }}>
       <span style={{ fontSize:16,flexShrink:0 }}>⚠️</span>
-      <span style={{ flex:1,fontSize:12,color:dark?"#fbbf24":"#92400e" }}>Already logged ₹{Number(amount).toLocaleString()} for {selCat} on this date. Add anyway?</span>
+      <span style={{ flex:1,fontSize:12,color:dark?"#fbbf24":"#92400e" }}>Already logged {travelMode.active ? getCurrency(travelMode.currency).symbol : "₹"}{Number(amount).toLocaleString("en-IN")} for {selCat} on this date. Add anyway?</span>
       <button onClick={() => { haptic(8); saveExpense(true); }} style={{ ...btnSecondary,padding:"4px 8px",fontSize:11,flexShrink:0 }}>Add anyway</button>
       <button onClick={() => setDupWarning(false)} style={{ background:"none",border:"none",cursor:"pointer",color:textMute,padding:0,width:32,height:32,minWidth:32,minHeight:32,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}><XIcon/></button>
     </div>
   );
+
+  const needsOnboarding = !onboardDone && expenses.length === 0 && totalBankBalance === 0 && !(pot.incomes || []).some(i => Number(i.amount) > 0);
+  const backupDue = expenses.length >= 10 && Date.now() > (Number(backupMeta.snoozeUntil) || 0) &&
+    (!backupMeta.lastBackup || Date.now() - Number(backupMeta.lastBackup) > 30 * 86400000);
+
+  // One Add/Edit Expense form shared by the normal, Simple and Travel views.
+  // It used to be copy-pasted three times and the copies had drifted apart
+  // (future dates allowed in one, no currency hint in another…).
+  const editingExp = editingId ? expenses.find(e => e.id === editingId) : null;
+  function renderExpenseForm(variant) {
+    const fxCur = variant === "travel" && !editingExp ? travelMode.currency : (editingExp?.fxCurrency || null);
+    const fxRate = editingExp?.fxCurrency ? (Number(editingExp.fxRate) || 0) : travelMode.rate;
+    const symbol = fxCur ? getCurrency(fxCur).symbol : "₹";
+    const title = editingId ? "Edit expense" : variant === "travel" ? "Add trip expense" : "Add an expense";
+    const splitDraft = variant === "full" && pendingSplitLog ? splits.find(s => s.id === pendingSplitLog) : null;
+    const onEnter = e => { if (e.key === "Enter") saveExpense(); };
+    const label = { display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 };
+    return (
+      <div style={cardStyle}>
+        <h2 style={{ margin:"0 0 12px",fontSize:14,fontWeight:600,color:textMain }}>{title}</h2>
+        {splitDraft && (
+          <div style={{ display:"flex",alignItems:"center",gap:8,padding:"8px 10px",borderRadius:isRetro?0:10,background:subbg,border:cardBorder,marginBottom:10,fontSize:12,color:textMain }}>
+            <span style={{ flex:1 }}>🤝 Logging your share of <strong>{splitDraft.title}</strong></span>
+            <button onClick={resetExpenseForm} title="Cancel" aria-label="Cancel" style={{ ...btnDanger,width:28,height:28,minWidth:28,minHeight:28 }}><XIcon/></button>
+          </div>
+        )}
+        <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8 }}>
+          <div>
+            <label style={label}>Amount ({symbol})</label>
+            <input type="number" inputMode="decimal" value={amount}
+              onChange={e => { const v=e.target.value; if(v===""||Number(v)>=0&&Number(v)<=MAX_AMOUNT) setAmount(v); }}
+              onKeyDown={onEnter} placeholder="0" min="0" max={MAX_AMOUNT} autoFocus={variant==="simple"}
+              style={{ ...inputStyle,animation:amountShake?"shake 0.4s ease":"none",outline:amountShake?"2px solid #ef4444":"none",fontSize:18,fontWeight:700,fontFamily:"'DM Mono',monospace" }}/>
+            {fxCur && fxCur !== "INR" && isValidAmount(amount) && (
+              <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>≈ ₹{Math.round(Number(amount)*fxRate).toLocaleString("en-IN")}{editingExp?.fxCurrency ? " at the saved rate" : ""}</p>
+            )}
+          </div>
+          <div>
+            <label style={label}>Category</label>
+            <select value={selCat} onChange={e => setSelCat(e.target.value)} style={inputStyle}>
+              {categories.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
+            </select>
+          </div>
+        </div>
+        {variant !== "simple" && (
+          <div style={{ marginBottom:8 }}>
+            {/* In Travel mode this date also drives the live FX rate lookup. */}
+            <label style={label}>Date</label>
+            <input type="date" value={date} max={today} onChange={e => setDate(e.target.value)} style={inputStyle}/>
+          </div>
+        )}
+        <div style={{ marginBottom:8 }}>
+          <label style={label}>Note (optional)</label>
+          <input value={note} onChange={e => setNote(e.target.value)} placeholder="What was this for?" onKeyDown={onEnter} style={inputStyle}/>
+        </div>
+        <div style={{ marginBottom:12 }}>
+          <label style={{ ...label,marginBottom:6 }}>Pay from</label>
+          <SourcePill value={paySource} onChange={setPaySource} dark={dark} subbg={subbg} border={border} textMute={textMute} banks={banks} cards={cards} isRetro={isRetro}/>
+        </div>
+        {dupWarningBanner}
+        <div style={{ display:"flex",gap:8,flexWrap:"wrap" }}>
+          <button onClick={() => { haptic([10,20,10]); saveExpense(); }} style={{ ...btnPrimary,flex:1,padding:"12px 16px",fontSize:15 }}>
+            {editingId ? "Update" : "Add expense"}
+          </button>
+          {editingId && <button onClick={resetExpenseForm} style={btnSecondary}>Cancel</button>}
+          {variant === "full" && (!addingCat
+            ? <button onClick={() => setAddingCat(true)} style={{ ...btnSecondary,padding:"8px 12px",display:"flex",alignItems:"center",gap:4 }}><GridIcon/>+ Cat</button>
+            : /* A real <form>, so the keyboard's Go/Done key submits on every phone
+                 (the old Enter-key handler missed on some Android keyboards).
+                 onMouseDown preventDefault keeps the keyboard open while you tap
+                 Add, so the layout doesn't jump and the tap isn't lost. 16px
+                 text stops iPhones from zooming the page in. */
+              <form onSubmit={e => { e.preventDefault(); addCategory(); }} style={{ display:"flex",gap:4,flex:"1 1 100%",minWidth:0 }}>
+                <input ref={newCatInputRef} defaultValue="" placeholder="New category name" aria-label="New category name"
+                  autoFocus autoComplete="off" autoCorrect="off" autoCapitalize="words" spellCheck={false} enterKeyHint="done" maxLength={30}
+                  style={{ ...inputStyle,flex:1,minWidth:0,fontSize:16 }}/>
+                <button type="submit" onMouseDown={e => e.preventDefault()} style={btnPrimary}>Add</button>
+                <button type="button" aria-label="Cancel" onMouseDown={e => e.preventDefault()}
+                  onClick={() => { if(newCatInputRef.current) newCatInputRef.current.value=""; setAddingCat(false); }} style={btnSecondary}>✕</button>
+              </form>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   // ── Inject CSS custom property for accent ─────────────────────────────────
   useEffect(() => {
@@ -3617,38 +5270,37 @@ export default function App() {
     return (
       <ErrorBoundary dark={dark}>
         <div className={isRetro?"retro-sharp":undefined} style={{ minHeight:"100vh", background:bg, color:textMain, fontFamily:"'DM Sans',sans-serif" }}>
-          <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@500&family=Racing+Sans+One&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
           <style>{`@keyframes tabFade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}.tabContent{animation:tabFade 0.15s ease}.mny-mask{filter:blur(7px);user-select:none;}${isRetro ? `.retro-sharp, .retro-sharp *, .retro-sharp *::before, .retro-sharp *::after { border-radius:0 !important; } .retro-sharp { font-family:'Space Grotesk','DM Sans',sans-serif !important; } .retro-sharp [style*="monospace"] { font-family:'Space Mono',monospace !important; }` : ``}`}</style>
           <div style={{ maxWidth:640, margin:"0 auto", padding:"24px 16px" }} className="tabContent">
             <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:20 }}>
               <button onClick={() => setDrillCat(null)} style={{ ...btnSecondary, display:"flex", alignItems:"center", padding:"6px 10px" }}><ChevronL/></button>
               <span style={{ ...getCatStyle(drillCat), padding:"4px 12px", borderRadius:99, fontSize:13, fontWeight:700 }}>{drillCat}</span>
-              <span style={{ fontSize:20, fontWeight:800, fontFamily:"'DM Mono',monospace", color:catAccent, marginLeft:"auto" }}>₹{catTotal.toLocaleString()}</span>
+              <span style={{ fontSize:20, fontWeight:800, fontFamily:"'DM Mono',monospace", color:catAccent, marginLeft:"auto" }}>₹{catTotal.toLocaleString("en-IN")}</span>
             </div>
             {/* Period label */}
             <div style={{ marginBottom:12,padding:"6px 12px",background:dark?"rgba(79,70,229,0.08)":"rgba(79,70,229,0.05)",borderRadius:10,display:"flex",alignItems:"center",justifyContent:"space-between" }}>
               <span style={{ fontSize:11,color:dark?"#818cf8":"#4f46e5",fontWeight:600 }}>{periodLabel}</span>
-              <span style={{ fontSize:11,color:textMute }}>{catExpenses.length} expense{catExpenses.length!==1?"s":""} · ₹{catTotal.toLocaleString()}</span>
+              <span style={{ fontSize:11,color:textMute }}>{catExpenses.length} expense{catExpenses.length!==1?"s":""} · ₹{catTotal.toLocaleString("en-IN")}</span>
             </div>
             {catExpenses.length===0
               ? <div style={{ ...cardStyle, textAlign:"center", padding:40 }}><p style={{ color:textMute, margin:0 }}>No expenses in {drillCat} for this period.</p></div>
               : catExpenses.map(item => (
                   <div key={item.id} style={{ ...cardStyle, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
                     <div>
-                      <p style={{ margin:0, fontSize:14, fontWeight:700, color:catAccent }}>₹{item.amount.toLocaleString()}</p>
+                      <p style={{ margin:0, fontSize:14, fontWeight:700, color:catAccent }}>₹{item.amount.toLocaleString("en-IN")}</p>
                       {item.note && <p style={{ margin:"2px 0 0", fontSize:12, color:textMute }}>{item.note}</p>}
                       <div style={{ display:"flex", gap:8, marginTop:4, alignItems:"center" }}>
                         <span style={{ fontSize:11, color:textMute }}>{formatDate(item.date)}</span>
-                        <span style={{ display:"flex",alignItems:"center",gap:2,fontSize:10,fontWeight:600,padding:"1px 6px",borderRadius:6,
-                          background:item.paySource==="cash"?(dark?"#052e16":"#dcfce7"):(dark?"#172554":"#dbeafe"),
-                          color:item.paySource==="cash"?(dark?"#86efac":"#16a34a"):(dark?"#93c5fd":"#2563eb") }}>
-                          {item.paySource==="cash"?<CashIcon/>:<BankIcon/>}{item.paySource==="cash"?"Cash":"Bank"}
-                        </span>
+                        {(() => { const b = paySourceBadge(item.paySource, dark); return (
+                          <span style={{ display:"flex",alignItems:"center",gap:2,fontSize:10,fontWeight:600,padding:"1px 6px",borderRadius:6,background:b.bg,color:b.color }}>
+                            {b.icon}{b.label}
+                          </span>
+                        ); })()}
                       </div>
                     </div>
                     <div style={{ display:"flex", gap:8 }}>
-                      <button onClick={() => { setDrillCat(null); editExpense(item); setTab("scanvoice"); }} style={btnDanger}><EditIcon/></button>
-                      <button onClick={() => deleteExpense(item.id)} style={btnDanger}><TrashIcon/></button>
+                      <button onClick={() => { setDrillCat(null); editExpense(item); setTab("scanvoice"); }} style={btnDanger} aria-label="Edit"><EditIcon/></button>
+                      <button onClick={() => deleteExpense(item.id)} style={btnDanger} aria-label="Delete"><TrashIcon/></button>
                     </div>
                   </div>
                 ))
@@ -3665,12 +5317,14 @@ export default function App() {
   return (
     <ErrorBoundary dark={dark}>
       <div className={isRetro?"retro-sharp":undefined} style={{ minHeight:"100vh", background:bg, color:textMain, fontFamily:"'DM Sans',sans-serif", transition:"background 0.3s" }}>
-        <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@500&family=Racing+Sans+One&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
         <style>{`
           @keyframes tabFade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
           @keyframes shake{0%,100%{transform:translateX(0)}20%,60%{transform:translateX(-6px)}40%,80%{transform:translateX(6px)}}
           @keyframes pulse{0%,100%{opacity:0.4}50%{opacity:1}}
           .tabContent{animation:tabFade 0.15s ease}
+          button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--accent) !important;outline-offset:2px}
+          @media (pointer: coarse){input[style*="font-size: 12px"],input[style*="font-size: 13px"],input[style*="font-size: 14px"],input[style*="font-size: 15px"],select[style*="font-size: 12px"],select[style*="font-size: 13px"],select[style*="font-size: 14px"],select[style*="font-size: 15px"]{font-size:16px !important}}
+          @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation:none !important;transition:none !important}}
           input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{opacity:1}
           input[type=number]{-moz-appearance:textfield}
           .mny-mask{filter:blur(7px);user-select:none;transition:filter 0.15s ease;}
@@ -3683,7 +5337,9 @@ export default function App() {
         <Toast msg={toast}/>
         {pendingDelete && (
           <div style={{ position:"fixed",bottom:"calc(env(safe-area-inset-bottom,0px) + 84px)",left:"50%",transform:"translateX(-50%)",zIndex:998,background:dark?"#1f2937":"#111827",color:"#fff",padding:"10px 10px 10px 16px",borderRadius:12,fontSize:13,fontWeight:500,boxShadow:"0 4px 20px rgba(0,0,0,0.25)",display:"flex",alignItems:"center",gap:10,whiteSpace:"nowrap" }}>
-            <span>Deleted ₹{pendingDelete.item.amount.toLocaleString()} · {pendingDelete.item.category}</span>
+            <span>{pendingDelete.items.length === 1
+              ? `Deleted ₹${pendingDelete.items[0].amount.toLocaleString("en-IN")} · ${pendingDelete.items[0].category}`
+              : `Deleted ${pendingDelete.items.length} expenses`}</span>
             <button onClick={() => { haptic(8); undoDeleteExpense(); }}
               style={{ background:"none",border:"none",color:"#818cf8",fontWeight:700,fontSize:13,cursor:"pointer",padding:"4px 6px" }}>
               Undo
@@ -3710,23 +5366,23 @@ export default function App() {
             </div>
             <div style={{ display:"flex", gap:6, alignItems:"center", flexShrink:0 }}>
               {/* Order: Notifications → Split → Visibility → Dark mode */}
-              <button onClick={() => { haptic(8); setShowNotifPanel(true); }} title="Notifications"
+              <button onClick={() => { haptic(8); setShowNotifPanel(true); }} title="Notifications" aria-label="Notifications"
                 style={{ ...btnSecondary,padding:"8px 10px",display:"flex",alignItems:"center",position:"relative" }}>
                 <BellIcon size={18}/>
                 {reminders.length>0 && <span style={{ position:"absolute",top:5,right:5,width:8,height:8,borderRadius:"50%",background:"#ef4444",border:`2px solid ${cardBg}` }}/>}
               </button>
               {!simpleMode && !travelMode.active && (
-              <button onClick={() => { haptic(8); setTab("split"); }} title="Split"
+              <button onClick={() => { haptic(8); setTab("split"); }} title="Split" aria-label="Split"
                 style={{ ...btnSecondary,padding:"8px 10px",display:"flex",alignItems:"center",position:"relative",color:tab==="split"?accent:btnSecondary.color,border:tab==="split"&&isRetro?`2.5px solid ${accent}`:btnSecondary.border }}>
                 <UsersIcon size={18}/>
               </button>
               )}
-              <button onClick={() => { haptic(8); setHideAmounts(h => !h); }} title={hideAmounts?"Show amounts":"Hide amounts"}
+              <button onClick={() => { haptic(8); setHideAmounts(h => !h); }} title={hideAmounts?"Show amounts":"Hide amounts"} aria-label={hideAmounts?"Show amounts":"Hide amounts"}
                 style={{ ...btnSecondary, padding:"8px 10px", display:"flex", alignItems:"center", color:hideAmounts?accent:btnSecondary.color, border:hideAmounts&&isRetro?`2.5px solid ${accent}`:btnSecondary.border }}>
                 {hideAmounts?<EyeOffIcon/>:<EyeIcon/>}
               </button>
               {/* Dark mode now works together with Retro theme instead of being disabled by it */}
-              <button onClick={() => { haptic(8); setDark(d => !d); }} title={dark?"Switch to light":"Switch to dark"}
+              <button onClick={() => { haptic(8); setDark(d => !d); }} title={dark?"Switch to light":"Switch to dark"} aria-label={dark?"Switch to light":"Switch to dark"}
                 style={{ ...btnSecondary, padding:"8px 10px", display:"flex", alignItems:"center" }}>
                 {dark?<SunIcon/>:<MoonIcon/>}
               </button>
@@ -3755,9 +5411,9 @@ export default function App() {
                     style={{ ...btnSecondary,padding:"5px 10px",fontSize:12 }}>Turn off</button>
                 </div>
                 <p className={mny} style={{ margin:0,fontSize:34,fontWeight:800,fontFamily:"'DM Mono',monospace",letterSpacing:"-1px",color:textMain }}>
-                  {getCurrency(travelMode.currency).symbol}{activeTripFxTotal.toLocaleString()}
+                  {getCurrency(travelMode.currency).symbol}{activeTripFxTotal.toLocaleString("en-IN")}
                 </p>
-                <p className={mny} style={{ margin:"2px 0 0",fontSize:12,color:textMute }}>≈ ₹{activeTripTotal.toLocaleString()} total (all currencies)</p>
+                <p className={mny} style={{ margin:"2px 0 0",fontSize:12,color:textMute }}>≈ ₹{activeTripTotal.toLocaleString("en-IN")} total (all currencies)</p>
                 <input value={travelMode.tripName} onChange={e => setTravelMode(tm => ({ ...tm, tripName:e.target.value }))} placeholder="Trip name (e.g. Goa)"
                   style={{ ...inputStyle,marginTop:10,fontSize:13,fontWeight:600,color:"#f97316",borderColor:dark?"rgba(249,115,22,0.3)":"#fed7aa" }}/>
                 <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginTop:8 }}>
@@ -3781,7 +5437,7 @@ export default function App() {
                           <label style={{ fontSize:10,fontWeight:600,color:textMute }}>1 {travelMode.currency} = ₹</label>
                           {FRANKFURTER_SUPPORTED.has(travelMode.currency) && (
                             <button onClick={() => { haptic(6); setTravelMode(tm => ({ ...tm, fxAuto: !tm.fxAuto })); }}
-                              style={{ fontSize:9,fontWeight:800,letterSpacing:"0.04em",padding:"2px 7px",borderRadius:99,cursor:"pointer",
+                              style={{ fontSize:10,fontWeight:800,letterSpacing:"0.04em",padding:"2px 7px",borderRadius:99,cursor:"pointer",
                                 border:`1px solid ${travelMode.fxAuto?"#f97316":border}`,
                                 background:travelMode.fxAuto?"#f97316":"transparent",
                                 color:travelMode.fxAuto?"#fff":textMute }}>
@@ -3798,7 +5454,7 @@ export default function App() {
                               paddingRight:travelMode.fxAuto?28:undefined,
                               opacity:travelMode.fxAuto && fxStatus.state==="loading"?0.6:1 }}/>
                           {travelMode.fxAuto && fxStatus.state==="ok" && fxStatus.currency===travelMode.currency && fxStatus.date===date && (
-                            <button title="Refresh live rate" onClick={() => { haptic(6); delete fxCacheRef.current[`${travelMode.currency}_${date}`]; setFxRefreshNonce(n => n+1); }}
+                            <button title="Refresh live rate" aria-label="Refresh live rate" onClick={() => { haptic(6); delete fxCacheRef.current[`${travelMode.currency}_${date}`]; setFxRefreshNonce(n => n+1); }}
                               style={{ position:"absolute",right:6,top:"50%",transform:"translateY(-50%)",background:"none",border:"none",cursor:"pointer",fontSize:13,color:"#f97316",padding:2,lineHeight:1 }}>⟳</button>
                           )}
                         </div>
@@ -3820,56 +5476,8 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Add an expense — same form/state as the normal Add Expense card,
-                  saveExpense() auto-tags it with activeTripLabel since travelMode.active is true.
-                  Amount here is entered in the trip currency and converted to
-                  INR under the hood for budgets/streaks/charts. */}
-              <div style={cardStyle}>
-                <h2 style={{ margin:"0 0 12px",fontSize:14,fontWeight:600,color:textMain }}>
-                  {editingId ? "Edit expense" : "Add trip expense"}
-                </h2>
-                <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8 }}>
-                  <div>
-                    <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Amount ({getCurrency(travelMode.currency).symbol})</label>
-                    <input type="number" inputMode="decimal" value={amount}
-                      onChange={e => { const v=e.target.value; if(v===""||Number(v)>=0&&Number(v)<=MAX_AMOUNT) setAmount(v); }}
-                      onKeyDown={e => { if(e.key==="Enter") saveExpense(); }}
-                      placeholder="0" min="0" max={MAX_AMOUNT}
-                      style={{ ...inputStyle,animation:amountShake?"shake 0.4s ease":"none",
-                        outline:amountShake?"2px solid #ef4444":"none",fontSize:18,fontWeight:700,fontFamily:"'DM Mono',monospace" }}/>
-                    {isValidAmount(amount) && <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>≈ ₹{Math.round(Number(amount)*travelMode.rate).toLocaleString()}</p>}
-                  </div>
-                  <div>
-                    <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Category</label>
-                    <select value={selCat} onChange={e => setSelCat(e.target.value)} style={inputStyle}>
-                      {categories.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div style={{ marginBottom:8 }}>
-                  {/* Drives the live-rate fetch above: backdate this to the day the
-                      spend actually happened and, in Live mode, the rate updates to
-                      that date's official rate rather than staying pinned to today's. */}
-                  <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Date</label>
-                  <input type="date" value={date} max={today} onChange={e => setDate(e.target.value)} style={inputStyle}/>
-                </div>
-                <div style={{ marginBottom:8 }}>
-                  <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Note (optional)</label>
-                  <input value={note} onChange={e => setNote(e.target.value)} placeholder="What was this for?"
-                    onKeyDown={e => { if(e.key==="Enter") saveExpense(); }} style={inputStyle}/>
-                </div>
-                <div style={{ marginBottom:12 }}>
-                  <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:6 }}>Pay from</label>
-                  <SourcePill value={paySource} onChange={setPaySource} dark={dark} subbg={subbg} border={border} textMute={textMute} banks={banks} isRetro={isRetro}/>
-                </div>
-                {dupWarningBanner}
-                <div style={{ display:"flex",gap:8 }}>
-                  <button onClick={() => { haptic([10,20,10]); saveExpense(); }} style={{ ...btnPrimary,flex:1,padding:"12px 16px",fontSize:15 }}>
-                    {editingId ? "Update" : "Add expense"}
-                  </button>
-                  {editingId && <button onClick={resetExpenseForm} style={btnSecondary}>Cancel</button>}
-                </div>
-              </div>
+              {/* Amount is entered in the trip currency; saveExpense() converts to INR and tags the trip. */}
+              {renderExpenseForm("travel")}
 
               {/* This trip's expenses only */}
               {activeTripExpenses.length===0 ? (
@@ -3880,7 +5488,7 @@ export default function App() {
                 </div>
               ) : (
                 <ExpenseDateList grouped={tripGrouped} dailyTotal={tripDailyTotal} today={today} dark={dark} cardBg={cardBg} border={border} subbg={subbg} textMute={textMute} getCatStyle={getCatStyle}
-                  editExpense={editExpense} deleteExpense={deleteExpense} setDrillCat={setDrillCat} isRetro={isRetro}/>
+                  editExpense={editExpense} deleteExpense={deleteExpense} setDrillCat={setDrillCat} isRetro={isRetro} onRefund={refundExpense}/>
               )}
 
               {/* ── Other trips — kept last since Trip total, the add-expense
@@ -3895,7 +5503,7 @@ export default function App() {
                     <button key={name} onClick={() => { haptic(8); setTravelMode(tm => ({ ...tm, tripName:name })); }}
                       style={{ width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderTop:i===0?"none":`1px solid ${border}`,background:"none",border:"none",cursor:"pointer",textAlign:"left" }}>
                       <span style={{ fontSize:13,color:textMain,fontWeight:600 }}>{name}</span>
-                      <span className={mny} style={{ fontSize:13,fontWeight:700,fontFamily:"'DM Mono',monospace",color:"#f97316" }}>₹{tripTotals[name].toLocaleString()}</span>
+                      <span className={mny} style={{ fontSize:13,fontWeight:700,fontFamily:"'DM Mono',monospace",color:"#f97316" }}>₹{tripTotals[name].toLocaleString("en-IN")}</span>
                     </button>
                   ))}
                 </div>
@@ -3929,7 +5537,7 @@ export default function App() {
                   <>
                     <p className={mny} style={{ margin:0,fontSize:34,fontWeight:800,fontFamily:"'DM Mono',monospace",letterSpacing:"-1px",
                       color:remaining<0?"#ef4444":"#16a34a" }}>
-                      {remaining<0 ? "-" : ""}₹{Math.abs(remaining).toLocaleString()}
+                      {remaining<0 ? "-" : ""}₹{Math.abs(remaining).toLocaleString("en-IN")}
                     </p>
                     <div style={{ height:10,background:subbg,borderRadius:isRetro?0:99,overflow:"hidden",marginTop:10,
                       border:isRetro?cardBorder:"none" }}>
@@ -3937,63 +5545,25 @@ export default function App() {
                         background:percentUsed>=90?"#ef4444":percentUsed>=75?"#f59e0b":accent,transition:"width 0.3s" }}/>
                     </div>
                     <p className={mny} style={{ margin:"8px 0 0",fontSize:12,color:textMute }}>
-                      ₹{monthlyTotal.toLocaleString()} of ₹{budget.toLocaleString()} spent
+                      ₹{monthlyTotal.toLocaleString("en-IN")} of ₹{budget.toLocaleString("en-IN")} spent
                       {remaining<0 ? " · over budget" : ""}
                     </p>
                   </>
                 ) : (
                   <p className={mny} style={{ margin:0,fontSize:34,fontWeight:800,fontFamily:"'DM Mono',monospace",letterSpacing:"-1px",color:textMain }}>
-                    ₹{monthlyTotal.toLocaleString()}
+                    ₹{monthlyTotal.toLocaleString("en-IN")}
                   </p>
                 )}
               </div>
 
-              {/* Add an expense */}
-              <div style={cardStyle}>
-                <h2 style={{ margin:"0 0 12px",fontSize:14,fontWeight:600,color:textMain }}>
-                  {editingId ? "Edit expense" : "Add an expense"}
-                </h2>
-                <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8 }}>
-                  <div>
-                    <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Amount (₹)</label>
-                    <input type="number" inputMode="decimal" value={amount}
-                      onChange={e => { const v=e.target.value; if(v===""||Number(v)>=0&&Number(v)<=MAX_AMOUNT) setAmount(v); }}
-                      onKeyDown={e => { if(e.key==="Enter") saveExpense(); }}
-                      placeholder="0" min="0" max={MAX_AMOUNT} autoFocus
-                      style={{ ...inputStyle,animation:amountShake?"shake 0.4s ease":"none",
-                        outline:amountShake?"2px solid #ef4444":"none",fontSize:18,fontWeight:700,fontFamily:"'DM Mono',monospace" }}/>
-                  </div>
-                  <div>
-                    <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Category</label>
-                    <select value={selCat} onChange={e => setSelCat(e.target.value)} style={inputStyle}>
-                      {categories.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div style={{ marginBottom:8 }}>
-                  <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Note (optional)</label>
-                  <input value={note} onChange={e => setNote(e.target.value)} placeholder="What was this for?"
-                    onKeyDown={e => { if(e.key==="Enter") saveExpense(); }} style={inputStyle}/>
-                </div>
-                <div style={{ marginBottom:12 }}>
-                  <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:6 }}>Pay from</label>
-                  <SourcePill value={paySource} onChange={setPaySource} dark={dark} subbg={subbg} border={border} textMute={textMute} banks={banks} isRetro={isRetro}/>
-                </div>
-                {dupWarningBanner}
-                <div style={{ display:"flex",gap:8 }}>
-                  <button onClick={() => { haptic([10,20,10]); saveExpense(); }} style={{ ...btnPrimary,flex:1,padding:"12px 16px",fontSize:15 }}>
-                    {editingId ? "Update" : "Add expense"}
-                  </button>
-                  {editingId && <button onClick={resetExpenseForm} style={btnSecondary}>Cancel</button>}
-                </div>
-              </div>
+              {renderExpenseForm("simple")}
 
               {/* Today's expenses */}
               <div style={cardStyle}>
                 <div style={{ display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:10 }}>
                   <h2 style={{ margin:0,fontSize:14,fontWeight:600,color:textMain }}>Today</h2>
                   <span className={mny} style={{ fontSize:15,fontWeight:800,fontFamily:"'DM Mono',monospace",color:textMain }}>
-                    ₹{todaysTotal.toLocaleString()}
+                    ₹{todaysTotal.toLocaleString("en-IN")}
                   </span>
                 </div>
                 {todaysExpenses.length===0 ? (
@@ -4012,10 +5582,10 @@ export default function App() {
                           {item.note || "-"}
                         </span>
                         <span className={mny} style={{ fontSize:14,fontWeight:700,fontFamily:"'DM Mono',monospace",color:textMain }}>
-                          ₹{item.amount.toLocaleString()}
+                          ₹{item.amount.toLocaleString("en-IN")}
                         </span>
-                        <button onClick={() => editExpense(item)} style={btnDanger} title="Edit"><EditIcon/></button>
-                        <button onClick={() => { haptic(12); deleteExpense(item.id); }} style={btnDanger} title="Delete"><TrashIcon/></button>
+                        <button onClick={() => editExpense(item)} style={btnDanger} title="Edit" aria-label="Edit"><EditIcon/></button>
+                        <button onClick={() => { haptic(12); deleteExpense(item.id); }} style={btnDanger} title="Delete" aria-label="Delete"><TrashIcon/></button>
                       </div>
                     ))}
                   </div>
@@ -4029,10 +5599,49 @@ export default function App() {
           ════════════════════════════════════════════════════════════════ */}
           {!travelMode.active && !simpleMode && tab==="home" && (
             <>
+              {/* First-run setup */}
+              {needsOnboarding && (
+                <div style={{ ...cardStyle, border:tintBorder(accent) }}>
+                  <p style={{ margin:"0 0 2px",fontSize:15,fontWeight:800,color:textMain }}>👋 Welcome to mySpendr</p>
+                  <p style={{ margin:"0 0 12px",fontSize:12,color:textMute }}>Set up in 30 seconds. Everything stays on this device, and you can change any of it later.</p>
+                  <input value={ob.name} onChange={e => setOb(o => ({ ...o, name:e.target.value }))} placeholder="Your name" aria-label="Your name" style={{ ...inputStyle,marginBottom:8 }}/>
+                  <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8 }}>
+                    <input value={ob.bank} onChange={e => setOb(o => ({ ...o, bank:e.target.value }))} placeholder={`Bank name (${banks[0]?.name || "Primary Bank"})`} aria-label="Bank name" style={inputStyle}/>
+                    <input type="number" inputMode="decimal" value={ob.bal} onChange={e => setOb(o => ({ ...o, bal:e.target.value }))} placeholder="Bank balance ₹" aria-label="Bank balance" style={inputStyle}/>
+                    <input type="number" inputMode="decimal" value={ob.cash} onChange={e => setOb(o => ({ ...o, cash:e.target.value }))} placeholder="Cash in hand ₹" aria-label="Cash in hand" style={inputStyle}/>
+                    <input type="number" inputMode="decimal" value={ob.budget} onChange={e => setOb(o => ({ ...o, budget:e.target.value }))} placeholder="Monthly budget ₹" aria-label="Monthly budget" style={inputStyle}/>
+                    <input type="number" inputMode="decimal" value={ob.salary} onChange={e => setOb(o => ({ ...o, salary:e.target.value }))} placeholder="Monthly salary ₹" aria-label="Monthly salary" style={inputStyle}/>
+                    <input type="number" inputMode="numeric" value={ob.day} onChange={e => setOb(o => ({ ...o, day:e.target.value }))} placeholder="Payday (1–28)" aria-label="Payday" min="1" max="28" style={inputStyle}/>
+                  </div>
+                  <p style={{ margin:"0 0 10px",fontSize:11,color:textMute }}>If you've already been paid this month, your bank balance should include it — it won't be added twice.</p>
+                  <div style={{ display:"flex",gap:8 }}>
+                    <button onClick={finishOnboarding} style={{ ...btnPrimary,flex:1 }}>Save and start</button>
+                    <button onClick={() => setOnboardDone(true)} style={btnSecondary}>Skip</button>
+                  </div>
+                </div>
+              )}
+
+              {/* Backup reminder */}
+              {!needsOnboarding && backupDue && (
+                <div style={{ ...cardStyle, display:"flex",alignItems:"center",gap:10, border:tintBorder(dark?"#854d0e":"#fde68a"), background:dark?"rgba(234,179,8,0.06)":"#fffbeb" }}>
+                  <span style={{ fontSize:20 }}>💾</span>
+                  <div style={{ flex:1,minWidth:0 }}>
+                    <p style={{ margin:0,fontSize:13,fontWeight:700,color:textMain }}>Back up your data</p>
+                    <p style={{ margin:0,fontSize:11,color:textMute }}>
+                      {backupMeta.lastBackup ? `Last backup ${Math.floor((Date.now() - Number(backupMeta.lastBackup)) / 86400000)} days ago.` : "No backup yet."} Clearing browser data would erase everything.
+                    </p>
+                  </div>
+                  <button onClick={exportData} style={{ ...btnPrimary,padding:"6px 12px",fontSize:12 }}>Back up</button>
+                  <button onClick={() => setBackupMeta(m => ({ ...m, snoozeUntil: Date.now() + 7 * 86400000 }))} title="Remind me in a week" aria-label="Remind me in a week" style={btnDanger}><XIcon/></button>
+                </div>
+              )}
+
               {/* ── STREAK CARD ── */}
               {!simpleMode && (
               <StreakCard
-                streak={streak}
+                streak={displayStreak}
+                canFreeze={canFreeze}
+                freezeHint={freezeHint}
                 todayLogged={todayLogged}
                 last14={last14}
                 freezeData={freezeData}
@@ -4070,7 +5679,7 @@ export default function App() {
                   </div>
                   <div style={{ display:"flex",justifyContent:"space-between",fontSize:11,color:textMute,marginTop:5 }}>
                     {/* FIX: label now clearly says "this month" */}
-                    <span>₹{spent.toLocaleString()} this month{excludedCats.length>0?" (excl. "+excludedCats.join(", ")+")":""}</span>
+                    <span>₹{spent.toLocaleString("en-IN")} this month{excludedCats.length>0?" (excl. "+excludedCats.join(", ")+")":""}</span>
                     <span style={{ color:percentUsed>=100?"#ef4444":textMute,fontWeight:percentUsed>=100?600:400 }}>{percentUsed.toFixed(0)}%</span>
                   </div>
                 </div>
@@ -4082,11 +5691,34 @@ export default function App() {
                 </button>
               )}
 
+              {/* Category budgets */}
+              {catLimitRows.length > 0 && (
+                <div style={{ ...cardStyle, marginBottom:12 }}>
+                  <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10 }}>
+                    <span style={{ fontSize:13,fontWeight:600,color:textMain }}>Category budgets</span>
+                    <span style={{ fontSize:11,color:textMute }}>this month</span>
+                  </div>
+                  {catLimitRows.map(r => (
+                    <div key={r.name} style={{ marginBottom:8 }}>
+                      <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:12,marginBottom:4,gap:8 }}>
+                        <span style={{ ...getCatStyle(r.name),padding:"1px 8px",borderRadius:99,fontWeight:600,fontSize:11 }}>{r.name}</span>
+                        <span className={mny} style={{ color:r.pct>=100?"#ef4444":r.pct>=80?"#f59e0b":textMute,fontWeight:r.pct>=80?700:500,fontFamily:"'DM Mono',monospace" }}>
+                          ₹{r.spent.toLocaleString("en-IN")} / ₹{r.limit.toLocaleString("en-IN")}
+                        </span>
+                      </div>
+                      <div style={{ height:6,borderRadius:isRetro?0:99,background:dark?"#1f2937":"#f3f4f6",overflow:"hidden" }}>
+                        <div style={{ height:"100%",width:`${Math.min(100,r.pct)}%`,background:r.pct>=100?"#ef4444":r.pct>=80?"#f59e0b":getCatAccent(r.name),transition:"width 0.4s" }}/>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {/* Stats grid */}
               <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:12 }}>
                 <div style={{ background:cardBg,border:cardBorder,borderRadius:R.card,padding:"14px 16px",boxShadow:cardShadow,minWidth:0,overflow:"hidden" }}>
                   <p style={{ margin:0,fontSize:11,color:textMute,fontWeight:500,marginBottom:4 }}>Spent this month</p>
-                  <p className={mny} style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:percentUsed>=90?"#ef4444":textMain,letterSpacing:"-0.5px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>₹{monthlyTotal.toLocaleString()}</p>
+                  <p className={mny} style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:percentUsed>=90?"#ef4444":textMain,letterSpacing:"-0.5px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>₹{monthlyTotal.toLocaleString("en-IN")}</p>
                   <p style={{ margin:"3px 0 0",fontSize:11,color:textMute }}>{daysElapsed} days so far</p>
                 </div>
                 <div style={{ background:cardBg,border:cardBorder,borderRadius:R.card,padding:"14px 16px",boxShadow:cardShadow,minWidth:0,overflow:"hidden" }}>
@@ -4094,8 +5726,8 @@ export default function App() {
                   <p style={{ margin:0,fontSize:11,color:textMute,fontWeight:500,marginBottom:4 }}>{budget>0?"Budget left":"Net this month"}</p>
                   <p className={mny} style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:(budget>0?remaining:totalIn-monthlyTotal)<0?"#ef4444":"#16a34a",letterSpacing:"-0.5px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>
                     {budget>0
-                      ? (remaining>=0?"+":"")+"₹"+Math.abs(remaining).toLocaleString()
-                      : ((totalIn-monthlyTotal)>=0?"+":"")+"₹"+Math.abs(totalIn-monthlyTotal).toLocaleString()
+                      ? (remaining>=0?"+":"")+"₹"+Math.abs(remaining).toLocaleString("en-IN")
+                      : ((totalIn-monthlyTotal)>=0?"+":"")+"₹"+Math.abs(totalIn-monthlyTotal).toLocaleString("en-IN")
                     }
                   </p>
                   <p style={{ margin:"3px 0 0",fontSize:11,color:textMute }}>{budget>0?(remaining>=0?"available":"over budget"):"income - expenses"}</p>
@@ -4108,7 +5740,7 @@ export default function App() {
                     ? <><p style={{ margin:0,fontSize:16,fontWeight:700,color:textMain,display:"flex",alignItems:"center",gap:4,minWidth:0 }}>
                           <span style={{ ...getCatStyle(topCategory),padding:"2px 8px",borderRadius:99,fontSize:12,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",maxWidth:"100%" }}>{topCategory}</span>
                         </p>
-                        <p style={{ margin:"5px 0 0",fontSize:11,color:textMute,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>₹{(allTimeCatTotals[topCategory]||0).toLocaleString()} · tap →</p>
+                        <p style={{ margin:"5px 0 0",fontSize:11,color:textMute,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>₹{(allTimeCatTotals[topCategory]||0).toLocaleString("en-IN")} · tap →</p>
                       </>
                     : <p style={{ margin:0,fontSize:16,fontWeight:700,color:textMute }}>-</p>
                   }
@@ -4117,7 +5749,7 @@ export default function App() {
                 {!simpleMode && (
                 <div style={{ background:cardBg,border:cardBorder,borderRadius:R.card,padding:"14px 16px",boxShadow:cardShadow,minWidth:0,overflow:"hidden" }}>
                   <p style={{ margin:0,fontSize:11,color:textMute,fontWeight:500,marginBottom:4 }}>Daily avg</p>
-                  <p style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:textMain,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>₹{dailyAvg.toLocaleString()}</p>
+                  <p style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:textMain,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>₹{dailyAvg.toLocaleString("en-IN")}</p>
                   <p style={{ margin:"3px 0 0",fontSize:11,color:textMute }}>this month</p>
                 </div>
                 )}
@@ -4141,13 +5773,13 @@ export default function App() {
                   <div style={{ background:cardBg,border:cardBorder,borderRadius:16,overflow:"hidden",marginBottom:12 }}>
                     <div style={{ padding:"12px 16px",borderBottom:`1px solid ${border}`,display:"flex",justifyContent:"space-between",alignItems:"center" }}>
                       <span style={{ fontSize:13,fontWeight:700,color:textMain }}>Today's spends</span>
-                      <span style={{ fontSize:13,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#ef4444" }}>-₹{todayTotal.toLocaleString()}</span>
+                      <span style={{ fontSize:13,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#ef4444" }}>-₹{todayTotal.toLocaleString("en-IN")}</span>
                     </div>
                     {todayItems.slice(0,5).map((item,i) => (
                       <div key={item.id} style={{ display:"flex",alignItems:"center",gap:10,padding:"10px 16px",borderBottom:i<Math.min(todayItems.length,5)-1?`1px solid ${border}`:"none" }}>
                         <span style={{ fontSize:10,fontWeight:700,padding:"3px 8px",borderRadius:99,...getCatStyle(item.category),whiteSpace:"nowrap" }}>{item.category}</span>
                         <span style={{ flex:1,fontSize:12,color:textMute,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{item.note||"-"}</span>
-                        <span style={{ fontSize:13,fontWeight:700,color:textMain,fontFamily:"'DM Mono',monospace",flexShrink:0 }}>₹{item.amount.toLocaleString()}</span>
+                        <span style={{ fontSize:13,fontWeight:700,color:textMain,fontFamily:"'DM Mono',monospace",flexShrink:0 }}>₹{item.amount.toLocaleString("en-IN")}</span>
                       </div>
                     ))}
                     {todayItems.length>5 && (
@@ -4196,6 +5828,10 @@ export default function App() {
                       color:(filterCat!=="all"||filterMin!==""||filterMax!=="")?accent:btnSecondary.color,
                       border:(filterCat!=="all"||filterMin!==""||filterMax!=="")&&isRetro?`2.5px solid ${accent}`:btnSecondary.border }}>
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                  </button>
+                  <button onClick={() => setSearchAllMonths(v => !v)} title="Search every month, not just the selected one" aria-label="Search every month, not just the selected one"
+                    style={{ ...btnSecondary,padding:"8px 10px",fontSize:12,whiteSpace:"nowrap",color:searchAllMonths?accent:btnSecondary.color,border:searchAllMonths&&isRetro?`2.5px solid ${accent}`:btnSecondary.border }}>
+                    {searchAllMonths ? "All months ✓" : "All months"}
                   </button>
                   {expenseFiltersActive && (
                     <button onClick={clearExpenseFilters} style={{ ...btnSecondary,padding:"8px 10px",fontSize:12 }}>Clear</button>
@@ -4264,7 +5900,7 @@ export default function App() {
                     <div style={{ display:"flex",flexDirection:"column",justifyContent:"flex-end" }}>
                       <button
                         onClick={() => { setViewMonth(currentYM); setViewDay("all"); }}
-                        title="Back to current month"
+                        title="Back to current month" aria-label="Back to current month"
                         style={{ background:dark?"rgba(129,140,248,0.15)":"rgba(99,102,241,0.1)",border:`1px solid ${dark?"rgba(129,140,248,0.3)":"rgba(99,102,241,0.25)"}`,borderRadius:10,padding:"8px 10px",cursor:"pointer",fontSize:12,color:dark?"#818cf8":"#4f46e5",fontWeight:700,whiteSpace:"nowrap" }}
                       >
                         Now
@@ -4277,7 +5913,7 @@ export default function App() {
                   <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",background:dark?"rgba(239,68,68,0.06)":"rgba(239,68,68,0.04)",border:`1px solid ${dark?"rgba(239,68,68,0.15)":"rgba(239,68,68,0.1)"}`,borderRadius:8,padding:"7px 12px" }}>
                     <div style={{ display:"flex",alignItems:"center",gap:6 }}>
                       <span style={{ fontSize:12,fontWeight:700,color:dark?"#f9fafb":"#111827" }}>
-                        {viewDay !== "all"
+                        {searchAllMonths && expenseFiltersActive ? "All months" : viewDay !== "all"
                           ? formatDate(viewDay)
                           : (() => { const [yr,mo] = viewMonth.split("-"); return `${MONTH_LABELS[Number(mo)-1]} ${yr}`; })()
                         }
@@ -4285,14 +5921,19 @@ export default function App() {
                       <span style={{ fontSize:11,color:textMute }}>· {searchedExpenses.length} item{searchedExpenses.length!==1?"s":""}{expenseFiltersActive?` of ${periodExpenses.length}`:""}</span>
                     </div>
                     <span style={{ fontSize:14,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#ef4444",letterSpacing:"-0.5px" }}>
-                      -₹{searchedExpenses.reduce((s,e)=>s+e.amount,0).toLocaleString()}
+                      -₹{searchedExpenses.reduce((s,e)=>s+e.amount,0).toLocaleString("en-IN")}
                     </span>
                   </div>
                 )}
               </div>
 
+              {/* Monthly report for the selected month */}
+              <MonthlyReport month={viewMonth} expenses={expenses} pot={pot} banks={banks} cards={cards} excludedCats={excludedCats}
+                getCatAccent={getCatAccent} getCatStyle={getCatStyle} open={reportOpen} setOpen={setReportOpen}
+                dark={dark} cardBg={cardBg} border={border} textMain={textMain} textMute={textMute} isRetro={isRetro} mny={mny} showToast={showToast} accent={accent}/>
+
               {/* Category donut - scoped to selected period */}
-              <CategoryBubbles categories={categories} catTotals={catTotals} getCatStyle={getCatStyle} getCatAccent={getCatAccent} onSelect={name => { setDrillCat(name); }} dark={dark} cardBg={cardBg} border={border} textMute={textMute} open={catDropdownOpen} setOpen={setCatDropdownOpen}/>
+              <CategoryBubbles categories={categories} catTotals={catTotals} getCatStyle={getCatStyle} getCatAccent={getCatAccent} onSelect={name => { setDrillCat(name); }} dark={dark} cardBg={cardBg} border={border} textMute={textMute} open={catDropdownOpen} setOpen={setCatDropdownOpen} isRetro={isRetro}/>
 
               {/* Expense list - scoped to selected period + search/filter */}
               {searchedExpenses.length===0
@@ -4306,8 +5947,8 @@ export default function App() {
                     </p>
                   </div>
                 : <ExpenseDateList grouped={grouped} dailyTotal={dailyTotal} today={today} dark={dark} cardBg={cardBg} border={border} subbg={subbg} textMute={textMute} getCatStyle={getCatStyle}
-                    editExpense={item => { editExpense(item); setTab("scanvoice"); }}
-                    deleteExpense={deleteExpense} setDrillCat={setDrillCat}/>
+                    editExpense={item => { editExpense(item); setTab("scanvoice"); }} expandAll={expenseFiltersActive}
+                    deleteExpense={deleteExpense} setDrillCat={setDrillCat} isRetro={isRetro} onRefund={refundExpense}/>
               }
             </>
           )}
@@ -4333,7 +5974,7 @@ export default function App() {
                   <div style={{ ...cardStyle,background:dark?"linear-gradient(135deg,#111827,#1c1410)":"linear-gradient(135deg,#fffbeb,#fef3c7)",border:dark?"1px solid #292117":"1px solid #fde68a",display:"flex",flexDirection:"column",alignItems:"center",padding:"24px 16px 16px",gap:10 }}>
                     <MoneyBag fillPercent={usableFillPct} amount={usableTotal} size="lg"/>
                     <p className={`mpulse${mny?" "+mny:""}`} style={{ fontSize:26,fontWeight:800,fontFamily:"'DM Mono',monospace",color:usableTotal<=0?"#ef4444":"#f59e0b",letterSpacing:"-1.5px",margin:0 }}>
-                      ₹{usableTotal.toLocaleString()}
+                      ₹{usableTotal.toLocaleString("en-IN")}
                     </p>
                     <div style={{ width:"100%",maxWidth:280 }}><div style={{ width:"100%",height:8,borderRadius:99,overflow:"hidden",background:dark?"#1f2937":"#fde68a" }}><div style={{ height:8,borderRadius:99,width:`${usableFillPct}%`,background:"linear-gradient(to right,#f97316,#fbbf24)",transition:"width 0.7s ease" }}/></div></div>
                   </div>
@@ -4342,7 +5983,7 @@ export default function App() {
                     <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:cashMode?10:0 }}>
                       <div style={{ width:10,height:10,borderRadius:"50%",background:"#16a34a" }}/>
                       <span style={{ flex:1,fontSize:14,fontWeight:600 }}>Cash in Hand</span>
-                      <span className={mny} style={{ fontSize:18,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#16a34a" }}>₹{(Number(pot.usableCash)||0).toLocaleString()}</span>
+                      <span className={mny} style={{ fontSize:18,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#16a34a" }}>₹{(Number(pot.usableCash)||0).toLocaleString("en-IN")}</span>
                       <div style={{ display:"flex",gap:4 }}>
                         <button onClick={() => setCashMode(cashMode==="add"?null:"add")} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:cashMode==="add"?"#16a34a":(dark?"#1f2937":"#f0fdf4"),color:cashMode==="add"?"#fff":(dark?"#34d399":"#16a34a"),lineHeight:1 }}>+</button>
                         <button onClick={() => setCashMode(cashMode==="minus"?null:"minus")} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:cashMode==="minus"?"#dc2626":(dark?"#1f2937":"#fff1f2"),color:cashMode==="minus"?"#fff":(dark?"#f87171":"#dc2626"),lineHeight:1 }}>-</button>
@@ -4368,7 +6009,7 @@ export default function App() {
                             <span style={{ fontSize:14,fontWeight:700,color:dark?"#f9fafb":"#111827" }}>{bk.name}</span>
                             {bk.isDefault && <span style={{ marginLeft:6,fontSize:10,fontWeight:700,padding:"1px 6px",borderRadius:99,background:dark?"#172554":"#dbeafe",color:dark?"#93c5fd":"#1d4ed8" }}>DEFAULT</span>}
                           </div>
-                          <span className={mny} style={{ fontSize:18,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#2563eb" }}>₹{(Number(bk.balance)||0).toLocaleString()}</span>
+                          <span className={mny} style={{ fontSize:18,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#2563eb" }}>₹{(Number(bk.balance)||0).toLocaleString("en-IN")}</span>
                           <div style={{ display:"flex",gap:4 }}>
                             <button onClick={() => setBankMode(bkMode==="add"?null:{id:bk.id,dir:"add"})} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:bkMode==="add"?"#16a34a":(dark?"#1f2937":"#f0fdf4"),color:bkMode==="add"?"#fff":(dark?"#34d399":"#16a34a"),lineHeight:1 }}>+</button>
                             <button onClick={() => setBankMode(bkMode==="minus"?null:{id:bk.id,dir:"minus"})} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:bkMode==="minus"?"#dc2626":(dark?"#1f2937":"#fff1f2"),color:bkMode==="minus"?"#fff":(dark?"#f87171":"#dc2626"),lineHeight:1 }}>-</button>
@@ -4385,6 +6026,44 @@ export default function App() {
                       </div>
                     );
                   })}
+                  {/* Move money: transfers between accounts, refunds/cashback in */}
+                  <div style={cardStyle}>
+                    <div style={{ display:"flex",alignItems:"center",gap:8,flexWrap:"wrap" }}>
+                      <span style={{ fontSize:13,fontWeight:700,color:textMain,flex:1 }}>Move money</span>
+                      <button onClick={() => openXfer("transfer")} style={{ ...btnSecondary,padding:"5px 10px",fontSize:12,color:xfer.mode==="transfer"?accent:btnSecondary.color }}>⇄ Transfer</button>
+                      <button onClick={() => openXfer("in")} style={{ ...btnSecondary,padding:"5px 10px",fontSize:12,color:xfer.mode==="in"?accent:btnSecondary.color }}>⬇ Refund / cashback</button>
+                    </div>
+                    {xfer.mode && (
+                      <div style={{ marginTop:12 }}>
+                        <div style={{ display:"grid",gridTemplateColumns:xfer.mode==="transfer"?"1fr 1fr":"1fr",gap:8,marginBottom:8 }}>
+                          {xfer.mode === "transfer" && (
+                            <label style={{ display:"flex",flexDirection:"column",gap:3,fontSize:11,fontWeight:600,color:textMute }}>From
+                              <select value={xfer.from} onChange={e => setXfer(x => ({ ...x, from:e.target.value }))} style={inputStyle}>
+                                {[...banks.map(b => ({ id:`bank:${b.id}`, label:`${b.name} · ₹${(Number(b.balance)||0).toLocaleString("en-IN")}` })), { id:"cash", label:`Cash · ₹${(Number(pot.usableCash)||0).toLocaleString("en-IN")}` }]
+                                  .map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+                              </select>
+                            </label>
+                          )}
+                          <label style={{ display:"flex",flexDirection:"column",gap:3,fontSize:11,fontWeight:600,color:textMute }}>{xfer.mode === "transfer" ? "To" : "Money arrived in"}
+                            <select value={xfer.to} onChange={e => setXfer(x => ({ ...x, to:e.target.value }))} style={inputStyle}>
+                              <option value="">— pick —</option>
+                              {[...banks.map(b => ({ id:`bank:${b.id}`, label:b.name })), { id:"cash", label:"Cash" }, ...(xfer.mode === "in" ? cards.map(c => ({ id:`card:${c.id}`, label:`${c.name} (lowers card dues)` })) : [])]
+                                .map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+                            </select>
+                          </label>
+                        </div>
+                        <div style={{ display:"flex",gap:8 }}>
+                          <input type="number" inputMode="decimal" value={xfer.amt} onChange={e => setXfer(x => ({ ...x, amt:e.target.value }))} placeholder="Amount ₹" aria-label="Amount" style={{ ...inputStyle,width:120 }}/>
+                          <input value={xfer.note} onChange={e => setXfer(x => ({ ...x, note:e.target.value }))} placeholder={xfer.mode === "transfer" ? "Note (e.g. ATM withdrawal)" : "Note (e.g. Amazon refund)"} aria-label="Note" style={{ ...inputStyle,flex:1 }}/>
+                        </div>
+                        <button onClick={submitXfer} style={{ ...btnPrimary,width:"100%",marginTop:8 }}>{xfer.mode === "transfer" ? "Move money" : "Add money"}</button>
+                        <p style={{ margin:"6px 0 0",fontSize:10,color:textMute }}>
+                          {xfer.mode === "transfer" ? "Moves money between your own accounts. Not an expense." : "For a refund on a specific expense, use ↩ on that expense in the Expenses list instead."}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
                   {/* Bank Manager */}
                   <div style={{ ...cardStyle,marginBottom:12 }}>
                     <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:12 }}>
@@ -4412,24 +6091,46 @@ export default function App() {
                         <div style={{ flex:1,minWidth:0 }}>
                           <span style={{ fontSize:13,fontWeight:600,color:textMain }}>{bk.name}</span>
                           {bk.isDefault && <span style={{ marginLeft:6,fontSize:10,fontWeight:700,padding:"1px 6px",borderRadius:99,background:dark?"#172554":"#dbeafe",color:dark?"#93c5fd":"#1d4ed8" }}>DEFAULT</span>}
-                          <p className={mny} style={{ margin:"2px 0 0",fontSize:12,fontFamily:"'DM Mono',monospace",color:"#2563eb" }}>₹{(Number(bk.balance)||0).toLocaleString()}</p>
+                          <p className={mny} style={{ margin:"2px 0 0",fontSize:12,fontFamily:"'DM Mono',monospace",color:"#2563eb" }}>₹{(Number(bk.balance)||0).toLocaleString("en-IN")}</p>
                         </div>
                         <div style={{ display:"flex",gap:5,flexShrink:0 }}>
                           {!bk.isDefault && (
-                            <button onClick={() => { setDefaultBank(bk.id); }} title="Set as default"
+                            <button onClick={() => { setDefaultBank(bk.id); }} title="Set as default" aria-label="Set as default"
                               style={{ padding:"4px 8px",borderRadius:8,border:`1px solid ${dark?"#374151":"#e5e7eb"}`,background:"none",cursor:"pointer",fontSize:11,color:textMute,fontWeight:600 }}>★ Default</button>
                           )}
-                          <button onClick={() => { setBankEditId(bk.id);setBankFormName(bk.name);setBankFormBalance(bk.balance||"");setShowBankManager(true); }} style={btnDanger}><EditIcon/></button>
-                          <button onClick={() => deleteBank(bk.id)} style={btnDanger}><TrashIcon/></button>
+                          <button onClick={() => { setBankEditId(bk.id);setBankFormName(bk.name);setBankFormBalance(bk.balance||"");setShowBankManager(true); }} style={btnDanger} aria-label="Edit"><EditIcon/></button>
+                          <button onClick={() => deleteBank(bk.id)} style={btnDanger} aria-label="Delete"><TrashIcon/></button>
                         </div>
                       </div>
                     ))}
                   </div>
-                  <div style={{ ...cardStyle,display:"flex",justifyContent:"space-between",alignItems:"center" }}><span style={{ fontSize:13,color:textMute }}>Total Usable</span><span className={mny} style={{ fontSize:20,fontWeight:800,color:"#f59e0b",fontFamily:"'DM Mono',monospace" }}>₹{usableTotal.toLocaleString()}</span></div>
+                  <div style={{ ...cardStyle,display:"flex",justifyContent:"space-between",alignItems:"center" }}><span style={{ fontSize:13,color:textMute }}>Total Usable</span><span className={mny} style={{ fontSize:20,fontWeight:800,color:"#f59e0b",fontFamily:"'DM Mono',monospace" }}>₹{usableTotal.toLocaleString("en-IN")}</span></div>
                   <div style={{ ...cardStyle,background:dark?"#0a1628":"#f0fdf4",border:tintBorder(dark?"#1e3a5f":"#bbf7d0") }}>
                     <p style={{ margin:"0 0 4px",fontSize:12,color:textMute }}>After all expenses this month</p>
-                    <p className={mny} style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:usableTotal-monthlyTotal>=0?"#16a34a":"#ef4444" }}>₹{(usableTotal-monthlyTotal).toLocaleString()}</p>
-                    <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>Spent ₹{monthlyTotal.toLocaleString()} this month</p>
+                    <p className={mny} style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:usableTotal-monthlyTotal>=0?"#16a34a":"#ef4444" }}>₹{(usableTotal-monthlyTotal).toLocaleString("en-IN")}</p>
+                    <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>Spent ₹{monthlyTotal.toLocaleString("en-IN")} this month</p>
+                  </div>
+                  {/* Activity log */}
+                  <div style={cardStyle}>
+                    <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:8,gap:8 }}>
+                      <span style={{ fontSize:13,fontWeight:700,color:textMain }}>Activity</span>
+                      <span style={{ fontSize:11,color:textMute }}>adjustments, transfers, refunds, payments</span>
+                    </div>
+                    {activity.length === 0
+                      ? <p style={{ margin:0,fontSize:12,color:textMute }}>Nothing yet. Manual balance changes, transfers, refunds and card payments show up here.</p>
+                      : activity.slice(0, activityLimit).map((a, i) => (
+                          <div key={a.id} style={{ display:"flex",alignItems:"center",gap:10,padding:"7px 0",borderTop:i===0?"none":`1px solid ${border}` }}>
+                            <span aria-hidden="true" style={{ fontSize:15,width:20,textAlign:"center" }}>{ACTIVITY_META[a.kind]?.icon || "•"}</span>
+                            <div style={{ flex:1,minWidth:0 }}>
+                              <p style={{ margin:0,fontSize:12,fontWeight:600,color:textMain,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{activityText(a)}</p>
+                              <p style={{ margin:0,fontSize:11,color:textMute,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{a.date ? formatDate(a.date) : ""}{a.note ? ` · ${a.note}` : ""}</p>
+                            </div>
+                            <span className={mny} style={{ fontSize:13,fontWeight:700,fontFamily:"'DM Mono',monospace",color:textMain }}>₹{a.amount.toLocaleString("en-IN")}</span>
+                          </div>
+                        ))}
+                    {activity.length > activityLimit && (
+                      <button onClick={() => setActivityLimit(l => l + 30)} style={{ ...btnSecondary,width:"100%",marginTop:8,fontSize:12 }}>Show more</button>
+                    )}
                   </div>
                 </>
               )}
@@ -4438,7 +6139,7 @@ export default function App() {
                 <>
                   <div style={{ ...cardStyle,background:dark?"linear-gradient(135deg,#111827,#1a1028)":"linear-gradient(135deg,#faf5ff,#ede9fe)",border:tintBorder(dark?"#2e1065":"#ddd6fe"),display:"flex",flexDirection:"column",alignItems:"center",padding:"24px 16px 16px",gap:10 }}>
                     <MoneyBag fillPercent={nwFillActual} amount={netWorthTotal} size="lg"/>
-                    <p className={`mpulse${mny?" "+mny:""}`} style={{ fontSize:30,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#7c3aed",letterSpacing:"-1.5px",margin:0 }}>₹{Math.abs(netWorthTotal).toLocaleString()}</p>
+                    <p className={`mpulse${mny?" "+mny:""}`} style={{ fontSize:30,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#7c3aed",letterSpacing:"-1.5px",margin:0 }}>{netWorthTotal<0?"-":""}₹{Math.abs(netWorthTotal).toLocaleString("en-IN")}</p>
                     <div style={{ width:"100%",maxWidth:280 }}><div style={{ width:"100%",height:8,borderRadius:99,overflow:"hidden",background:dark?"#1f2937":"#ddd6fe" }}><div style={{ height:8,borderRadius:99,width:`${nwFillActual}%`,background:"linear-gradient(to right,#7c3aed,#a78bfa)",transition:"width 0.7s ease" }}/></div></div>
                   </div>
                   <div style={cardStyle}>
@@ -4447,35 +6148,52 @@ export default function App() {
                       <div key={field} style={{ display:"flex",alignItems:"center",gap:10,marginBottom:10 }}>
                         <div style={{ width:10,height:10,borderRadius:"50%",background:color,flexShrink:0 }}/>
                         <span style={{ flex:1,fontSize:13 }}>{label}</span>
-                        <span className={mny} style={{ fontSize:13,fontWeight:700,color,minWidth:90,textAlign:"right" }}>₹{(Number(pot[field])||0).toLocaleString()}</span>
+                        <span className={mny} style={{ fontSize:13,fontWeight:700,color,minWidth:90,textAlign:"right" }}>₹{(Number(pot[field])||0).toLocaleString("en-IN")}</span>
                       </div>
                     ))}
                     {allocatedToGoals > 0 && (
                       <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:10,paddingLeft:20 }}>
                         <span style={{ flex:1,fontSize:11,color:textMute }}>↳ committed to goals</span>
-                        <span className={mny} style={{ fontSize:11,fontWeight:600,color:textMute,minWidth:90,textAlign:"right" }}>₹{allocatedToGoals.toLocaleString()}</span>
+                        <span className={mny} style={{ fontSize:11,fontWeight:600,color:textMute,minWidth:90,textAlign:"right" }}>₹{allocatedToGoals.toLocaleString("en-IN")}</span>
                       </div>
                     )}
                     <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:10 }}>
                       <div style={{ width:10,height:10,borderRadius:"50%",background:"#2563eb",flexShrink:0 }}/>
                       <span style={{ flex:1,fontSize:13 }}>Bank Balance</span>
-                      <span className={mny} style={{ fontSize:13,fontWeight:700,color:"#2563eb",minWidth:90,textAlign:"right" }}>₹{totalBankBalance.toLocaleString()}</span>
+                      <span className={mny} style={{ fontSize:13,fontWeight:700,color:"#2563eb",minWidth:90,textAlign:"right" }}>₹{totalBankBalance.toLocaleString("en-IN")}</span>
                     </div>
                     <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:10 }}>
                       <div style={{ width:10,height:10,borderRadius:"50%",background:"#d97706",flexShrink:0 }}/>
-                      <div style={{ flex:1 }}><span style={{ fontSize:13 }}>Gold</span>{pot.goldGrams>0&&pot.goldRate>0&&<span className={mny} style={{ fontSize:11,color:textMute,marginLeft:6 }}>{pot.goldGrams}g × ₹{Number(pot.goldRate).toLocaleString()}/g</span>}</div>
-                      <span className={mny} style={{ fontSize:13,fontWeight:700,color:"#d97706",minWidth:90,textAlign:"right" }}>₹{goldValue.toLocaleString()}</span>
+                      <div style={{ flex:1 }}><span style={{ fontSize:13 }}>Gold</span>{pot.goldGrams>0&&pot.goldRate>0&&<span className={mny} style={{ fontSize:11,color:textMute,marginLeft:6 }}>{pot.goldGrams}g × ₹{Number(pot.goldRate).toLocaleString("en-IN")}/g</span>}</div>
+                      <span className={mny} style={{ fontSize:13,fontWeight:700,color:"#d97706",minWidth:90,textAlign:"right" }}>₹{goldValue.toLocaleString("en-IN")}</span>
                     </div>
-                    <div style={{ display:"flex",justifyContent:"space-between",paddingTop:10,marginTop:4,borderTop:`1px solid ${border}` }}><span style={{ fontSize:13,color:textMute,fontWeight:600 }}>Total Net Worth</span><span className={mny} style={{ fontSize:20,fontWeight:800,color:"#7c3aed",fontFamily:"'DM Mono',monospace" }}>₹{netWorthTotal.toLocaleString()}</span></div>
+                    {cardDues > 0 && (
+                      <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:10 }}>
+                        <div style={{ width:10,height:10,borderRadius:"50%",background:"#ef4444",flexShrink:0 }}/>
+                        <span style={{ flex:1,fontSize:13 }}>Credit card dues</span>
+                        <span className={mny} style={{ fontSize:13,fontWeight:700,color:"#ef4444",minWidth:90,textAlign:"right" }}>-₹{cardDues.toLocaleString("en-IN")}</span>
+                      </div>
+                    )}
+                    <div style={{ display:"flex",justifyContent:"space-between",paddingTop:10,marginTop:4,borderTop:`1px solid ${border}` }}><span style={{ fontSize:13,color:textMute,fontWeight:600 }}>Total Net Worth</span><span className={mny} style={{ fontSize:20,fontWeight:800,color:"#7c3aed",fontFamily:"'DM Mono',monospace" }}>₹{netWorthTotal.toLocaleString("en-IN")}</span></div>
                   </div>
+                  <NetWorthHistory history={nwHistory} cardStyle={cardStyle} textMain={textMain} textMute={textMute} mny={mny}/>
                   <div style={cardStyle}>
                     <p style={{ margin:"0 0 4px",fontSize:13,fontWeight:700 }}>Update Savings / Investments / Gold</p>
-                    <p style={{ margin:"0 0 12px",fontSize:11,color:textMute }}>Increasing these deducts from your bank balance</p>
+                    <p style={{ margin:"0 0 12px",fontSize:11,color:textMute }}>Type the new total and tap Save. Increasing moves money out of your default bank; decreasing moves it back.</p>
                     {[["savings","Savings / FD","#7c3aed"],["investments","Investments","#db2777"]].map(([field,label,color]) => (
                       <div key={field} style={{ display:"flex",gap:8,alignItems:"center",marginBottom:10 }}>
                         <div style={{ width:8,height:8,borderRadius:"50%",background:color,flexShrink:0 }}/>
                         <span style={{ flex:1,fontSize:13 }}>{label}</span>
-                        <input type="number" inputMode="decimal" value={pot[field]||""} onChange={e => updateNWField(field,e.target.value)} placeholder="₹0" style={{ ...inputStyle,width:130,textAlign:"right",fontWeight:700,color }}/>
+                        <input type="number" inputMode="decimal" value={nwDraft[field] !== undefined ? nwDraft[field] : (pot[field]||"")}
+                          onChange={e => setNwDraft(d => ({ ...d, [field]: e.target.value }))}
+                          onKeyDown={e => { if (e.key === "Enter") commitNW(field); }}
+                          placeholder="₹0" style={{ ...inputStyle,width:120,textAlign:"right",fontWeight:700,color }}/>
+                        {nwDraft[field] !== undefined && (
+                          <>
+                            <button onClick={() => commitNW(field)} style={{ ...btnPrimary,padding:"8px 12px",fontSize:12 }}>Save</button>
+                            <button onClick={() => setNwDraft(d => { const n = { ...d }; delete n[field]; return n; })} style={{ ...btnSecondary,padding:"8px 10px",fontSize:12 }}>✕</button>
+                          </>
+                        )}
                       </div>
                     ))}
                     <div style={{ paddingTop:10,borderTop:`1px solid ${border}` }}>
@@ -4490,8 +6208,8 @@ export default function App() {
                       </div>
                       {pot.goldGrams>0&&pot.goldRate>0&&(
                         <div style={{ background:dark?"#422006":"#fffbeb",borderRadius:10,padding:"8px 12px",display:"flex",justifyContent:"space-between",alignItems:"center" }}>
-                          <span className={mny} style={{ fontSize:12,color:dark?"#d97706":"#92400e" }}>{pot.goldGrams}g × ₹{Number(pot.goldRate).toLocaleString()}</span>
-                          <span className={mny} style={{ fontSize:14,fontWeight:800,color:"#d97706",fontFamily:"'DM Mono',monospace" }}>= ₹{goldValue.toLocaleString()}</span>
+                          <span className={mny} style={{ fontSize:12,color:dark?"#d97706":"#92400e" }}>{pot.goldGrams}g × ₹{Number(pot.goldRate).toLocaleString("en-IN")}</span>
+                          <span className={mny} style={{ fontSize:14,fontWeight:800,color:"#d97706",fontFamily:"'DM Mono',monospace" }}>= ₹{goldValue.toLocaleString("en-IN")}</span>
                         </div>
                       )}
                     </div>
@@ -4509,10 +6227,10 @@ export default function App() {
                     <div>
                       <p style={{ margin:0,fontSize:11,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.08em",color:textMute }}>Set aside for goals</p>
                       <p className={mny} style={{ margin:"4px 0 0",fontSize:26,fontWeight:800,fontFamily:"'DM Mono',monospace",color:accent,letterSpacing:"-1px" }}>
-                        ₹{allocatedToGoals.toLocaleString()}
+                        ₹{allocatedToGoals.toLocaleString("en-IN")}
                       </p>
                       <p className={mny} style={{ margin:"3px 0 0",fontSize:11,color:textMute }}>
-                        across {goals.length} goal{goals.length===1?"":"s"} · ₹{unallocatedSavings.toLocaleString()} savings free
+                        across {goals.length} goal{goals.length===1?"":"s"} · ₹{unallocatedSavings.toLocaleString("en-IN")} savings free
                       </p>
                     </div>
                     <div style={{ fontSize:34 }}>🎯</div>
@@ -4531,13 +6249,15 @@ export default function App() {
               {potSection==="income" && (
                 <>
                   <div style={cardStyle}>
-                    <div style={{ display:"flex",alignItems:"center",gap:6,marginBottom:12 }}><RepeatIcon/><span style={{ fontSize:14,fontWeight:700 }}>Recurring Income</span><span className={mny} style={{ fontSize:16,fontWeight:700,color:"#16a34a",marginLeft:"auto",fontFamily:"'DM Mono',monospace" }}>₹{monthlyIncome.toLocaleString()}<span style={{ fontSize:11,color:textMute,fontWeight:400 }}>/mo</span></span></div>
+                    <div style={{ display:"flex",alignItems:"center",gap:6,marginBottom:12 }}><RepeatIcon/><span style={{ fontSize:14,fontWeight:700 }}>Recurring Income</span><span className={mny} style={{ fontSize:16,fontWeight:700,color:"#16a34a",marginLeft:"auto",fontFamily:"'DM Mono',monospace" }}>₹{monthlyIncome.toLocaleString("en-IN")}<span style={{ fontSize:11,color:textMute,fontWeight:400 }}>/mo</span></span></div>
                     {(pot.incomes||[]).map(inc => (
                       <div key={inc.id} style={{ display:"flex",alignItems:"center",gap:8,marginBottom:10,paddingBottom:10,borderBottom:`1px solid ${border}` }}>
-                        <div style={{ flex:1 }}><p style={{ margin:0,fontSize:14,fontWeight:600 }}>{inc.label}</p><p style={{ margin:0,fontSize:12,color:textMute }}>₹{inc.amount.toLocaleString()} / {inc.frequency}</p></div>
-                        <button onClick={() => creditIncome(inc)} style={btnGreen}><ZapIcon/>Credit</button>
-                        <button onClick={() => editIncome(inc)} style={btnDanger}><EditIcon/></button>
-                        <button onClick={() => deleteIncome(inc.id)} style={btnDanger}><TrashIcon/></button>
+                        <div style={{ flex:1 }}><p style={{ margin:0,fontSize:14,fontWeight:600 }}>{inc.label}</p><p style={{ margin:0,fontSize:12,color:textMute }}>₹{inc.amount.toLocaleString("en-IN")} / {inc.frequency}{inc.autoDay ? ` · auto on day ${inc.autoDay}` : ""}</p></div>
+                        {(inc.creditedMonths||[]).includes(today.slice(0,7))
+                          ? <span style={{ fontSize:11,fontWeight:700,color:"#16a34a",whiteSpace:"nowrap" }}>✓ Credited</span>
+                          : <button onClick={() => creditIncome(inc)} style={btnGreen}><ZapIcon/>Credit</button>}
+                        <button onClick={() => editIncome(inc)} style={btnDanger} aria-label="Edit"><EditIcon/></button>
+                        <button onClick={() => deleteIncome(inc.id)} style={btnDanger} aria-label="Delete"><TrashIcon/></button>
                       </div>
                     ))}
                     {showIncomeForm
@@ -4547,6 +6267,12 @@ export default function App() {
                             <input type="number" inputMode="decimal" value={incAmt} onChange={e => setIncAmt(e.target.value)} placeholder="Amount ₹" style={inputStyle}/>
                             <select value={incFreq} onChange={e => setIncFreq(e.target.value)} style={inputStyle}>{RECUR_FREQ.map(f => <option key={f}>{f}</option>)}</select>
                           </div>
+                          {incFreq === "Monthly" && (
+                            <div style={{ marginBottom:8 }}>
+                              <input type="number" inputMode="numeric" value={incAutoDay} onChange={e => setIncAutoDay(e.target.value)} min="1" max="28" placeholder="Auto-credit on day (1–28, optional)" style={inputStyle}/>
+                              <p style={{ margin:"3px 0 0",fontSize:10,color:textMute }}>Credited to your default bank automatically each month on this day.</p>
+                            </div>
+                          )}
                           <div style={{ display:"flex",gap:8 }}><button onClick={saveIncome} style={{ ...btnPrimary,flex:1 }}>{incEditId?"Update":"Add"}</button><button onClick={resetIncomeForm} style={btnSecondary}>Cancel</button></div>
                         </div>
                       : <button onClick={() => setShowIncomeForm(true)} style={{ ...btnSecondary,width:"100%",display:"flex",alignItems:"center",justifyContent:"center",gap:6,marginTop:4 }}><PlusIcon/>Add Income Source</button>
@@ -4558,8 +6284,8 @@ export default function App() {
                     {(pot.extras||[]).map(ex => (
                       <div key={ex.id} style={{ display:"flex",alignItems:"center",gap:8,marginBottom:8,paddingBottom:8,borderBottom:`1px solid ${border}` }}>
                         <div style={{ flex:1 }}><p style={{ margin:0,fontSize:13,fontWeight:600 }}>{ex.label}</p><p style={{ margin:0,fontSize:11,color:textMute }}>{formatDate(ex.date)}</p></div>
-                        <span style={{ fontSize:14,fontWeight:700,color:"#16a34a" }}>+₹{ex.amount.toLocaleString()}</span>
-                        <button onClick={() => deleteExtra(ex.id)} style={btnDanger}><TrashIcon/></button>
+                        <span style={{ fontSize:14,fontWeight:700,color:"#16a34a" }}>+₹{ex.amount.toLocaleString("en-IN")}</span>
+                        <button onClick={() => deleteExtra(ex.id)} style={btnDanger} aria-label="Delete"><TrashIcon/></button>
                       </div>
                     ))}
                     {showExtraForm
@@ -4584,54 +6310,7 @@ export default function App() {
           ════════════════════════════════════════════════════════════════ */}
           {!travelMode.active && !simpleMode && tab==="scanvoice" && (
             <>
-              <div style={cardStyle}>
-                <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12,gap:8,flexWrap:"wrap" }}>
-                  <h2 style={{ margin:0,fontSize:14,fontWeight:600 }}>{editingId?"Edit Expense":"Add Expense"}</h2>
-                </div>
-                <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8 }}>
-                  <div>
-                    <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Amount (₹)</label>
-                    <input type="number" inputMode="decimal" value={amount}
-                      onChange={e => { const v=e.target.value; if(v===""||Number(v)>=0&&Number(v)<=MAX_AMOUNT) setAmount(v); }}
-                      onKeyDown={e => { if(e.key==="Enter") saveExpense(); }}
-                      placeholder="0" min="0" max={MAX_AMOUNT}
-                      style={{ ...inputStyle,animation:amountShake?"shake 0.4s ease":"none",outline:amountShake?`2px solid #ef4444`:`1px solid ${amount&&Number(amount)>0?accent:inputBorder}`,fontSize:18,fontWeight:700,fontFamily:"'DM Mono',monospace",color:amount&&Number(amount)>0?(dark?"#f9fafb":"#111827"):textMute }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Category</label>
-                    <select value={selCat} onChange={e => setSelCat(e.target.value)} style={inputStyle}>
-                      {categories.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div style={{ marginBottom:8 }}>
-                  <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Date</label>
-                  <input type="date" value={date} onChange={e => setDate(e.target.value)} style={inputStyle}/>
-                </div>
-                <div style={{ marginBottom:10 }}>
-                  <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:4 }}>Note (optional)</label>
-                  <input value={note} onChange={e => setNote(e.target.value)} placeholder="What was this for?" style={inputStyle}
-                    onKeyDown={e => { if(e.key==="Enter") saveExpense(); }}/>
-                </div>
-                <div style={{ marginBottom:10 }}>
-                  <label style={{ display:"block",fontSize:11,fontWeight:600,color:textMute,marginBottom:6 }}>Pay from</label>
-                  <SourcePill value={paySource} onChange={setPaySource} dark={dark} subbg={subbg} border={border} textMute={textMute} banks={banks} isRetro={isRetro}/>
-                </div>
-                {dupWarningBanner}
-                <div style={{ display:"flex",gap:8,flexWrap:"wrap" }}>
-                  <button onClick={() => { haptic([10,20,10]); saveExpense(); }} style={{ ...btnPrimary,flex:1 }}>{editingId?"Update":"Add Expense"}</button>
-                  {editingId && <button onClick={resetExpenseForm} style={btnSecondary}>Cancel</button>}
-                  {!addingCat
-                    ? <button onClick={() => setAddingCat(true)} style={{ ...btnSecondary,padding:"8px 12px",display:"flex",alignItems:"center",gap:4 }}><GridIcon/>+ Cat</button>
-                    : <div style={{ display:"flex",gap:4,flex:1 }}>
-                        <input ref={newCatInputRef} defaultValue="" placeholder="Category name" onKeyDown={e => e.key==="Enter"&&addCategory()} style={{ ...inputStyle,flex:1 }} autoFocus/>
-                        <button onClick={addCategory} style={btnPrimary}>Add</button>
-                        <button onClick={() => { if(newCatInputRef.current) newCatInputRef.current.value=""; setAddingCat(false); }} style={btnSecondary}>✕</button>
-                      </div>
-                  }
-                </div>
-              </div>
+              {renderExpenseForm("full")}
 
               <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:12 }}>
                 <div style={{ flex:1,height:1,background:border }}/><span style={{ fontSize:11,fontWeight:600,color:textMute,textTransform:"uppercase",letterSpacing:"0.08em" }}>or use</span><div style={{ flex:1,height:1,background:border }}/>
@@ -4650,7 +6329,7 @@ export default function App() {
                 <div style={{ display:"flex",alignItems:"center",gap:6,marginBottom:10 }}>
                   <GridIcon/>
                   <span style={{ fontSize:13,fontWeight:700,color:textMain }}>Manage Categories</span>
-                  <span style={{ fontSize:11,color:textMute,marginLeft:4 }}>toggle budget exclusion</span>
+                  <span style={{ fontSize:11,color:textMute,marginLeft:4 }}>monthly limit · budget exclusion</span>
                 </div>
                 <div style={{ display:"flex",flexDirection:"column",gap:6 }}>
                   {categories.map(cat => {
@@ -4659,11 +6338,15 @@ export default function App() {
                     const confirming = catDeleteConfirm === cat.name;
                     const isOthers = cat.name === "Others";
                     return (
-                      <div key={cat.name} style={{ display:"flex",alignItems:"center",gap:10,padding:"7px 10px",borderRadius:10,background:dark?"#1f2937":"#f8fafc",border:`1px solid ${excluded?(dark?"rgba(99,102,241,0.3)":"rgba(99,102,241,0.2)"):border}` }}>
+                      <div key={cat.name} style={{ display:"flex",alignItems:"center",flexWrap:"wrap",gap:10,padding:"7px 10px",borderRadius:10,background:dark?"#1f2937":"#f8fafc",border:`1px solid ${excluded?(dark?"rgba(99,102,241,0.3)":"rgba(99,102,241,0.2)"):border}` }}>
                         <span style={{ ...cs,padding:"2px 8px",borderRadius:99,fontSize:11,fontWeight:600,flex:1,display:"flex",alignItems:"center",gap:4 }}>
                           {cat.name} {excluded && <span style={{ fontSize:10,opacity:0.8 }}>🎁</span>}
                         </span>
                         <div style={{ display:"flex",alignItems:"center",gap:6 }}>
+                          <input type="number" inputMode="decimal" key={`lim-${cat.name}-${cat.limit||0}`} defaultValue={cat.limit||""} placeholder="Limit ₹" title="Monthly limit for this category" aria-label="Monthly limit for this category"
+                            onBlur={e => { const v = e.target.value.trim(); if ((Number(v)||0) !== (Number(cat.limit)||0)) setCatLimit(cat.name, v); }}
+                            onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                            style={{ ...inputStyle,width:80,padding:"4px 8px",fontSize:12 }}/>
                           <span style={{ fontSize:11,color:excluded?(dark?"#818cf8":"#4f46e5"):textMute,fontWeight:excluded?600:400 }}>
                             {excluded?"gift/transfer":"expense"}
                           </span>
@@ -4672,10 +6355,13 @@ export default function App() {
                             <div style={{ position:"absolute",top:2,left:excluded?18:2,width:16,height:16,borderRadius:"50%",background:"#fff",transition:"left 0.2s",boxShadow:"0 1px 3px rgba(0,0,0,0.2)" }}/>
                           </button>
                           {!isOthers && (
+                            <button onClick={() => renameCategory(cat.name)} title="Rename category" aria-label="Rename category" style={{ background:"none",border:"none",cursor:"pointer",color:textMute,display:"flex",alignItems:"center",padding:2,flexShrink:0 }}><EditIcon/></button>
+                          )}
+                          {!isOthers && (
                             confirming
                               ? <button onClick={() => { haptic([10,20,10]); deleteCategory(cat.name); }}
                                   style={{ background:"#ef4444",color:"#fff",border:"none",borderRadius:8,padding:"4px 8px",fontSize:10,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap" }}>Confirm?</button>
-                              : <button onClick={() => { haptic(6); setCatDeleteConfirm(cat.name); }} title="Remove category"
+                              : <button onClick={() => { haptic(6); setCatDeleteConfirm(cat.name); }} title="Remove category" aria-label="Remove category"
                                   style={{ background:"none",border:"none",cursor:"pointer",color:textMute,display:"flex",alignItems:"center",padding:2,flexShrink:0 }}><TrashIcon/></button>
                           )}
                         </div>
@@ -4685,8 +6371,8 @@ export default function App() {
                 </div>
               </div>
 
-              <VoiceLogger categories={categories} onAdd={handleVoiceAdd} dark={dark} cardBg={cardBg} border={border} textMute={textMute} textMain={textMain} inputBg={inputBg} inputBorder={inputBorder} accent={accent}/>
-              <ReceiptScanner categories={categories} onAdd={handleReceiptAdd} dark={dark} cardBg={cardBg} border={border} textMute={textMute} textMain={textMain} inputBg={inputBg} inputBorder={inputBorder} accent={accent}/>
+              <VoiceLogger categories={categories} onAdd={handleVoiceAdd} dark={dark} cardBg={cardBg} border={border} textMute={textMute} textMain={textMain} inputBg={inputBg} inputBorder={inputBorder} accent={accent} isRetro={isRetro}/>
+              <ReceiptScanner categories={categories} onAdd={handleReceiptAdd} dark={dark} cardBg={cardBg} border={border} textMute={textMute} textMain={textMain} inputBg={inputBg} inputBorder={inputBorder} accent={accent} isRetro={isRetro}/>
 
               {/* ── NO-SPEND DAY BACK-FILL ── */}
               {(() => {
@@ -4729,11 +6415,11 @@ export default function App() {
             <>
               {/* Sub-tab switcher */}
               <div style={{ display:"flex",background:subbg,borderRadius:14,padding:4,marginBottom:16,border:cardBorder }}>
-                {[["recurring","🔁 Bills & Recurring"],["loans","🏦 Loans & EMIs"]].map(([id,label]) => (
+                {[["recurring","🔁 Bills"],["loans","🏦 Loans"],["cards","💳 Cards"]].map(([id,label]) => (
                   <button key={id} onClick={() => setBillsSubTab(id)}
                     style={{ flex:1,padding:"8px 6px",borderRadius:10,border:"none",cursor:"pointer",fontSize:12,fontWeight:700,
                       background:billsSubTab===id ? (dark?"#1e293b":"#fff") : "transparent",
-                      color:billsSubTab===id ? (id==="recurring"?accent:"#0ea5e9") : textMute,
+                      color:billsSubTab===id ? (id==="recurring"?accent:id==="cards"?"#7c3aed":"#0ea5e9") : textMute,
                       boxShadow:billsSubTab===id?"0 1px 6px rgba(0,0,0,0.10)":"none",
                       transition:"all 0.15s",whiteSpace:"nowrap" }}>
                     {label}
@@ -4748,12 +6434,28 @@ export default function App() {
                     <div style={{ background:dark?"linear-gradient(135deg,#172554,#1e1b4b)":"linear-gradient(135deg,#eff6ff,#eef2ff)",border:dark?"1px solid #1e3a8a":"1px solid #bfdbfe",borderRadius:16,padding:"14px 16px",marginBottom:12,display:"flex",justifyContent:"space-between",alignItems:"center" }}>
                       <div>
                         <p style={{ margin:0,fontSize:11,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.08em",color:dark?"#93c5fd":"#2563eb" }}>Monthly commitment</p>
-                        <p style={{ margin:"3px 0 0",fontSize:24,fontWeight:800,fontFamily:"'DM Mono',monospace",color:dark?"#93c5fd":"#1d4ed8",letterSpacing:"-1px" }}>₹{recurringMonthly.toLocaleString()}</p>
+                        <p style={{ margin:"3px 0 0",fontSize:24,fontWeight:800,fontFamily:"'DM Mono',monospace",color:dark?"#93c5fd":"#1d4ed8",letterSpacing:"-1px" }}>₹{recurringMonthly.toLocaleString("en-IN")}</p>
                       </div>
                       <div style={{ textAlign:"right" }}>
                         <p style={{ margin:0,fontSize:11,color:dark?"#93c5fd":"#3b82f6" }}>{recurring.length} active</p>
                         {reminders.length>0 && <p style={{ margin:"3px 0 0",fontSize:11,fontWeight:700,color:"#f97316" }}>{reminders.length} due soon</p>}
                       </div>
+                    </div>
+                  )}
+                  {!showRForm && recurringSuggestions.length > 0 && (
+                    <div style={{ ...cardStyle, border:tintBorder(dark?"#854d0e":"#fde68a"), background:dark?"rgba(234,179,8,0.06)":"#fffbeb" }}>
+                      <p style={{ margin:"0 0 2px",fontSize:13,fontWeight:700,color:textMain }}>💡 Looks recurring</p>
+                      <p style={{ margin:"0 0 8px",fontSize:11,color:textMute }}>Same spend in 3+ different months at about the same amount.</p>
+                      {recurringSuggestions.map((s, i) => (
+                        <div key={s.key} style={{ display:"flex",alignItems:"center",gap:8,padding:"8px 0",borderTop:i===0?"none":`1px solid ${border}` }}>
+                          <div style={{ flex:1,minWidth:0 }}>
+                            <p style={{ margin:0,fontSize:13,fontWeight:600,color:textMain,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{s.name}</p>
+                            <p style={{ margin:0,fontSize:11,color:textMute }}>~₹{s.amount.toLocaleString("en-IN")}/month · {s.category} · {s.months} months</p>
+                          </div>
+                          <button onClick={() => adoptSuggestion(s)} style={{ ...btnPrimary,padding:"6px 12px",fontSize:12 }}>Add</button>
+                          <button onClick={() => dismissSuggestion(s)} title="Not a bill" aria-label="Not a bill" style={btnDanger}><XIcon/></button>
+                        </div>
+                      ))}
                     </div>
                   )}
                   {showRForm
@@ -4771,7 +6473,7 @@ export default function App() {
                             <input type="date" value={rDueDate} onChange={e => setRDueDate(e.target.value)} style={inputStyle}/>
                           </div>
                         </div>
-                        <p style={{ margin:"0 0 10px",fontSize:11,color:textMute }}>Reminder appears the day before and on the due date each month.</p>
+                        <p style={{ margin:"0 0 10px",fontSize:11,color:textMute }}>Reminder appears 3 days before each due date. Dates on the 29th–31st move to the last day of shorter months.</p>
                         <div style={{ display:"flex",gap:8 }}><button onClick={saveRecurring} style={{ ...btnPrimary,flex:1 }}>{rEditId?"Update":"Add"}</button><button onClick={resetRForm} style={btnSecondary}>Cancel</button></div>
                       </div>
                     : <button onClick={() => setShowRForm(true)} style={{ ...btnPrimary,width:"100%",marginBottom:12,display:"flex",alignItems:"center",justifyContent:"center",gap:6 }}><PlusIcon/>Add Bill / Recurring</button>
@@ -4785,8 +6487,9 @@ export default function App() {
                     : <div style={{ background:cardBg,border:cardBorder,borderRadius:R.card,overflow:"hidden",boxShadow:cardShadow }}>
                         {recurring.map((r,i) => {
                           const days = daysFromToday(r.nextDue);
-                          const paidTM = (r.paid||[]).some(d => { const pd=new Date(d+"T00:00:00"); return pd.getMonth()===istNow.getMonth()&&pd.getFullYear()===istNow.getFullYear(); });
-                          const isOverdue=days<0, isDueToday=days===0, dueSoon=days===1&&!paidTM;
+                          // "Paid" = the last cycle is settled and the next one isn't due yet.
+                          const paidTM = recurPaidThisCycle(r) && days > 3;
+                          const isOverdue=days<0, isDueToday=days===0, dueSoon=days>=1&&days<=3;
                           return (
                             <div key={r.id} style={{ padding:"14px 16px",borderBottom:i<recurring.length-1?`1px solid ${border}`:"none" }}>
                               <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start" }}>
@@ -4794,22 +6497,26 @@ export default function App() {
                                   <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:4,flexWrap:"wrap" }}>
                                     <span style={{ fontSize:15,fontWeight:700 }}>{r.name}</span>
                                     <span style={{ ...getCatStyle(r.category),padding:"2px 8px",borderRadius:99,fontSize:11,fontWeight:600 }}>{r.category}</span>
-                                    {isOverdue&&!paidTM&&<span style={{ background:"#fef2f2",color:"#dc2626",borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:700,border:"1px solid #fca5a5" }}>{Math.abs(days)}d overdue</span>}
-                                    {isDueToday&&!paidTM&&<span style={{ background:"#fff7ed",color:"#ea580c",borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:700 }}>Due today</span>}
-                                    {dueSoon&&<span style={{ background:"#fffbeb",color:"#ca8a04",borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:600 }}>Due tomorrow</span>}
+                                    {isOverdue&&!paidTM&&!r.paused&&<span style={{ background:"#fef2f2",color:"#dc2626",borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:700,border:"1px solid #fca5a5" }}>{Math.abs(days)}d overdue</span>}
+                                    {isDueToday&&!paidTM&&!r.paused&&<span style={{ background:"#fff7ed",color:"#ea580c",borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:700 }}>Due today</span>}
+                                    {dueSoon&&!r.paused&&<span style={{ background:"#fffbeb",color:"#ca8a04",borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:600 }}>{days===1 ? "Due tomorrow" : `Due in ${days}d`}</span>}
                                     {paidTM&&<span style={{ background:dark?"#052e16":"#d1fae5",color:dark?"#34d399":"#065f46",borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:600,display:"flex",alignItems:"center",gap:3 }}><CheckIcon/>Paid</span>}
+                                    {r.paused&&<span style={{ background:dark?"#374151":"#f3f4f6",color:textMute,borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:600 }}>⏸ Paused</span>}
                                   </div>
-                                  <div style={{ display:"flex",gap:16,fontSize:12,color:textMute }}><span>₹{r.amount.toLocaleString()} / {r.frequency}</span><span>Next: {formatDate(r.nextDue)}</span></div>
+                                  <div style={{ display:"flex",gap:16,fontSize:12,color:textMute }}><span>₹{r.amount.toLocaleString("en-IN")} / {r.frequency}</span><span>Next: {formatDate(r.nextDue)}</span></div>
                                 </div>
                                 <div style={{ display:"flex",gap:6,alignItems:"center",marginLeft:8,flexWrap:"wrap",justifyContent:"flex-end" }}>
-                                  {!paidTM && (
+                                  {!paidTM && !r.paused && (
                                     <div style={{ display:"flex",gap:3,background:subbg,borderRadius:10,padding:3,border:cardBorder }}>
                                       <button onClick={() => { haptic([10,30,10]); markPaid(r,"bank"); }} style={{ display:"flex",alignItems:"center",gap:3,padding:"5px 10px",borderRadius:7,border:"none",cursor:"pointer",fontSize:11,fontWeight:600,background:"#2563eb",color:"#fff" }}><BankIcon/>Bank</button>
                                       <button onClick={() => { haptic([10,30,10]); markPaid(r,"cash"); }} style={{ display:"flex",alignItems:"center",gap:3,padding:"5px 10px",borderRadius:7,border:"none",cursor:"pointer",fontSize:11,fontWeight:600,background:"#16a34a",color:"#fff" }}><CashIcon/>Cash</button>
                                     </div>
                                   )}
-                                  <button onClick={() => editRecurring(r)} style={btnDanger}><EditIcon/></button>
-                                  <button onClick={() => deleteRecurring(r.id)} style={btnDanger}><TrashIcon/></button>
+                                  {paidTM && !r.paused && <button onClick={() => markPaid(r,"bank")} style={{ ...btnSecondary,padding:"5px 10px",fontSize:11 }}>Pay early</button>}
+                                  {!paidTM && !r.paused && days <= 3 && <button onClick={() => skipRecurring(r)} title="Skip this payment" aria-label="Skip this payment" style={{ ...btnSecondary,padding:"5px 10px",fontSize:11 }}>Skip</button>}
+                                  <button onClick={() => togglePauseRecurring(r)} title={r.paused ? "Resume" : "Pause"} aria-label={r.paused ? "Resume bill" : "Pause bill"} style={btnDanger}>{r.paused ? "▶" : "⏸"}</button>
+                                  <button onClick={() => editRecurring(r)} style={btnDanger} aria-label="Edit"><EditIcon/></button>
+                                  <button onClick={() => deleteRecurring(r.id)} style={btnDanger} aria-label="Delete"><TrashIcon/></button>
                                 </div>
                               </div>
                             </div>
@@ -4823,8 +6530,16 @@ export default function App() {
               {/* ── LOANS & EMIs sub-tab ── */}
               {billsSubTab==="loans" && tab==="bills" && (
                 <EmiTab dark={dark} cardBg={cardBg} border={border} textMute={textMute} textMain={textMain} subbg={subbg} inputBg={inputBg} inputBorder={inputBorder}
-                  setExpenses={setExpenses} setPot={setPot} showToast={showToast} today={today} logDay={logDay} accent={accent}
-                  emis={emis} setEmis={setEmis} banks={banks} setBanks={setBanks} mny={mny}/>
+                  showToast={showToast} today={today} accent={accent}
+                  emis={emis} setEmis={setEmis} mny={mny} isRetro={isRetro} onPayEmi={payEmiLoan} onMarkPaid={markEmiPaidOnly}/>
+              )}
+
+              {/* ── CREDIT CARDS sub-tab ── */}
+              {billsSubTab==="cards" && tab==="bills" && (
+                <CreditCardTab cards={cards} setCards={setCards} expenses={expenses} banks={banks} usableCash={Number(pot.usableCash)||0}
+                  payCardBill={payCardBill} showToast={showToast} today={today} dark={dark} cardBg={cardBg} border={border}
+                  textMute={textMute} textMain={textMain} subbg={subbg} inputBg={inputBg} inputBorder={inputBorder}
+                  accent={accent} isRetro={isRetro} mny={mny} focusCardId={focusCardId} clearFocus={() => setFocusCardId(null)}/>
               )}
             </>
           )}
@@ -4847,6 +6562,7 @@ export default function App() {
                       return (
                         <div key={f.id} style={{ display:"flex",alignItems:"center",gap:6,background:subbg,border:cardBorder,borderRadius:99,padding:"6px 10px" }}>
                           <span style={{ fontSize:12,fontWeight:600,color:textMain }}>{f.name}</span>
+                          <button onClick={() => editFriendUpi(f)} title={f.upi ? `UPI: ${f.upi}` : "Add UPI ID"} style={{ background:"none",border:"none",cursor:"pointer",fontSize:10,fontWeight:700,color:f.upi?"#16a34a":textMute,padding:"2px 4px" }}>{f.upi ? "UPI ✓" : "+UPI"}</button>
                           {confirming
                             ? <button onClick={() => deleteFriend(f.id)} style={{ background:"#ef4444",color:"#fff",border:"none",borderRadius:8,padding:"2px 6px",fontSize:10,fontWeight:700,cursor:"pointer" }}>Confirm?</button>
                             : <button onClick={() => setFriendDeleteConfirm(f.id)} style={{ background:"none",border:"none",cursor:"pointer",color:textMute,display:"flex",alignItems:"center",justifyContent:"center",padding:0,width:32,height:32,minWidth:32,minHeight:32,flexShrink:0 }}><XIcon/></button>
@@ -4877,7 +6593,7 @@ export default function App() {
                           {splitItems.map(it => (
                             <div key={it.id} style={{ display:"flex",alignItems:"center",gap:8,padding:"8px 10px",background:subbg,borderRadius:10,border:cardBorder }}>
                               <div style={{ flex:1,minWidth:0 }}>
-                                <p style={{ margin:0,fontSize:13,fontWeight:700,color:textMain }}>{it.note || "Expense"} · ₹{it.amount.toLocaleString()}</p>
+                                <p style={{ margin:0,fontSize:13,fontWeight:700,color:textMain }}>{it.note || "Expense"} · ₹{it.amount.toLocaleString("en-IN")}</p>
                                 <p style={{ margin:0,fontSize:11,color:textMute,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>
                                   Paid by {splitPersonName(it.paidBy)} · split between {it.participantIds.map(splitPersonName).join(", ")}
                                 </p>
@@ -4886,7 +6602,7 @@ export default function App() {
                               <button onClick={() => removeSplitItem(it.id)} style={{ background:"none",border:"none",cursor:"pointer",color:textMute,display:"flex",alignItems:"center",padding:0,flexShrink:0 }}><XIcon/></button>
                             </div>
                           ))}
-                          <p style={{ margin:0,fontSize:11,color:textMute,textAlign:"right" }}>₹{splitItems.reduce((s,it)=>s+it.amount,0).toLocaleString()} across {splitItems.length} expense{splitItems.length!==1?"s":""} so far</p>
+                          <p style={{ margin:0,fontSize:11,color:textMute,textAlign:"right" }}>₹{splitItems.reduce((s,it)=>s+it.amount,0).toLocaleString("en-IN")} across {splitItems.length} expense{splitItems.length!==1?"s":""} so far</p>
                         </div>
                       )}
 
@@ -4939,7 +6655,7 @@ export default function App() {
                 <div style={cardStyle}>
                   <h2 style={{ margin:"0 0 10px",fontSize:14,fontWeight:600 }}>Settlement</h2>
                   <p style={{ margin:"0 0 10px",fontSize:12,color:textMute }}>
-                    Total ₹{splitResult.total.toLocaleString()} across {splitItems.length} expense{splitItems.length!==1?"s":""}, {splitResult.balances.length} people involved
+                    Total ₹{splitResult.total.toLocaleString("en-IN")} across {splitItems.length} expense{splitItems.length!==1?"s":""}, {splitResult.balances.length} people involved
                   </p>
                   {splitResult.transactions.length===0
                     ? <p style={{ margin:0,fontSize:13,color:textMain }}>Everyone's already even — nobody owes anything 🎉</p>
@@ -4950,7 +6666,7 @@ export default function App() {
                             <strong style={{ color:textMain }}>{t.from}</strong>
                             <span style={{ color:textMute }}>owes</span>
                             <strong style={{ color:textMain }}>{t.to}</strong>
-                            <span style={{ marginLeft:"auto",fontWeight:700,color:accent }}>₹{t.amount.toLocaleString()}</span>
+                            <span style={{ marginLeft:"auto",fontWeight:700,color:accent }}>₹{t.amount.toLocaleString("en-IN")}</span>
                           </div>
                         ))}
                       </div>
@@ -4983,13 +6699,17 @@ export default function App() {
                             }
                           </div>
                           <p style={{ margin:"0 0 6px",fontSize:11,color:textMute }}>
-                            ₹{s.total.toLocaleString()}{s.items ? ` across ${s.items.length} expense${s.items.length!==1?"s":""}` : ""} between {peopleNames.join(", ")}
+                            ₹{s.total.toLocaleString("en-IN")}{s.items ? ` across ${s.items.length} expense${s.items.length!==1?"s":""}` : ""} between {peopleNames.join(", ")}
                           </p>
+                          {s.items && mySplitShare(s) > 0 && (s.shareLogged
+                            ? <p style={{ margin:"0 0 6px",fontSize:11,color:"#16a34a",fontWeight:600 }}>✓ Your share (₹{mySplitShare(s).toLocaleString("en-IN")}) is logged as an expense</p>
+                            : <button onClick={() => logSplitShare(s)} style={{ ...btnSecondary,padding:"5px 10px",fontSize:12,marginBottom:6 }}>Log my share ₹{mySplitShare(s).toLocaleString("en-IN")} as an expense</button>
+                          )}
                           {s.items && (
                             <div style={{ display:"flex",flexDirection:"column",gap:2,marginBottom:6 }}>
                               {s.items.map(it => (
                                 <p key={it.id} style={{ margin:0,fontSize:11,color:textMute }}>
-                                  {it.note || "Expense"} · ₹{it.amount.toLocaleString()} — {it.paidByName||splitPersonName(it.paidBy)} paid, split with {(it.participantNames||it.participantIds.map(splitPersonName)).join(", ")}
+                                  {it.note || "Expense"} · ₹{it.amount.toLocaleString("en-IN")} — {it.paidByName||splitPersonName(it.paidBy)} paid, split with {(it.participantNames||it.participantIds.map(splitPersonName)).join(", ")}
                                 </p>
                               ))}
                             </div>
@@ -4998,11 +6718,14 @@ export default function App() {
                             ? <p style={{ margin:0,fontSize:12,color:textMain }}>Settled — nobody owed anything.</p>
                             : s.transactions.map((t,i) => (
                               <div key={i} style={{ display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,padding:"3px 0" }}>
-                                <p style={{ margin:0,fontSize:12,color:t.paid?textMute:textMain,textDecoration:t.paid?"line-through":"none" }}>{t.from} → {t.to}: <strong>₹{t.amount.toLocaleString()}</strong></p>
+                                <p style={{ margin:0,fontSize:12,color:t.paid?textMute:textMain,textDecoration:t.paid?"line-through":"none" }}>{t.from} → {t.to}: <strong>₹{t.amount.toLocaleString("en-IN")}</strong></p>
+                                <div style={{ display:"flex",gap:6,alignItems:"center",flexShrink:0 }}>
+                                {!t.paid && upiActionFor(t, s)}
                                 <button onClick={() => { haptic(8); toggleTransactionPaid(s.id, i); }}
                                   style={{ fontSize:10,fontWeight:700,padding:"3px 8px",borderRadius:99,border:t.paid?"1px solid #16a34a":cardBorder,background:t.paid?(dark?"rgba(22,163,74,0.15)":"#dcfce7"):"none",color:t.paid?"#16a34a":textMute,cursor:"pointer",whiteSpace:"nowrap",flexShrink:0 }}>
                                   {t.paid ? "✓ Paid" : "Mark paid"}
                                 </button>
+                                </div>
                               </div>
                             ))
                           }
@@ -5043,7 +6766,7 @@ export default function App() {
                         <div style={{ fontSize:18,flexShrink:0 }}>{item.daysUntil<0?"⚠️":item.daysUntil===0?"🔔":"⏰"}</div>
                         <div style={{ flex:1 }}>
                           <p style={{ margin:0,fontSize:13,fontWeight:700,color:item.daysUntil<0?"#ef4444":item.daysUntil===0?"#f97316":"#f59e0b" }}>{item.name}</p>
-                          <p style={{ margin:"1px 0 0",fontSize:11,color:textMute }}>₹{item.amount.toLocaleString()} · {item.daysUntil<0?`${Math.abs(item.daysUntil)}d overdue`:item.daysUntil===0?"due today":item.daysUntil===1?"due tomorrow":`due in ${item.daysUntil} days`}</p>
+                          <p style={{ margin:"1px 0 0",fontSize:11,color:textMute }}>₹{item.amount.toLocaleString("en-IN")} · {item.daysUntil<0?`${Math.abs(item.daysUntil)}d overdue`:item.daysUntil===0?"due today":item.daysUntil===1?"due tomorrow":`due in ${item.daysUntil} days`}</p>
                         </div>
                         <button onClick={() => { haptic([10,30,10]); payFromReminder(item,"bank"); setShowNotifPanel(false); }} style={{ background:dark?"#064e3b":"#d1fae5",color:dark?"#34d399":"#065f46",border:"none",borderRadius:8,padding:"5px 10px",fontSize:11,fontWeight:700,cursor:"pointer" }}>Pay</button>
                         <button onClick={() => { haptic(5); dismissReminder(item.id); }} style={{ background:"none",border:cardBorder,borderRadius:8,padding:0,width:32,height:32,minWidth:32,minHeight:32,cursor:"pointer",color:textMute,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}><XIcon/></button>
@@ -5061,6 +6784,13 @@ export default function App() {
               </div>
             </div>
           </>
+        )}
+
+        {showImport && (
+          <StatementImport categories={categories} expenses={expenses} banks={banks} cards={cards}
+            onImport={importStatement} onClose={() => setShowImport(false)}
+            dark={dark} cardBg={cardBg} border={border} textMain={textMain} textMute={textMute} subbg={subbg}
+            inputBg={inputBg} inputBorder={inputBorder} accent={accent} isRetro={isRetro}/>
         )}
 
         {/* ════════════════════════════════════════════════════════════════
@@ -5117,11 +6847,20 @@ export default function App() {
                   )}
                 </div>
 
+                {/* UPI ID for split requests */}
+                <div style={{ padding:"12px 0",borderBottom:`1px solid ${border}` }}>
+                  <p style={{ margin:"0 0 6px",fontSize:14,color:textMain }}>Your UPI ID</p>
+                  <input key={`upi-${myUpi}`} defaultValue={myUpi} placeholder="yourname@okhdfcbank" aria-label="Your UPI ID"
+                    onBlur={e => saveMyUpi(e.target.value)} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                    style={{ ...inputStyle,fontSize:13,padding:"8px 12px" }}/>
+                  <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>Used for "Request" links when friends owe you in Split.</p>
+                </div>
+
                 {/* Notifications */}
                 <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 0",borderBottom:`1px solid ${border}` }}>
                   <div style={{ display:"flex",alignItems:"center",gap:10 }}>
                     <BellIcon/>
-                    <div><span style={{ fontSize:14,color:textMain }}>Notifications</span><p style={{ margin:0,fontSize:11,color:textMute }}>Reminder the day before and on due date</p></div>
+                    <div><span style={{ fontSize:14,color:textMain }}>Notifications</span><p style={{ margin:0,fontSize:11,color:textMute }}>Reminders 3 days before each due date</p></div>
                   </div>
                   <button onClick={toggleNotif} style={{ width:44,height:24,borderRadius:99,border:"none",cursor:"pointer",position:"relative",background:notifEnabled?"#4f46e5":"#e5e7eb",transition:"background 0.2s" }}>
                     <div style={{ position:"absolute",top:2,left:notifEnabled?22:2,width:20,height:20,borderRadius:"50%",background:"#fff",transition:"left 0.2s",boxShadow:"0 1px 4px rgba(0,0,0,0.2)" }}/>
@@ -5132,7 +6871,7 @@ export default function App() {
                     along with the canvas streak game - the Retro toggle below is
                     now the only appearance option. */}
 
-                <SettingsSection title="Modes" open={modesOpen} onToggle={() => setModesOpen(o => !o)} border={border} textMain={textMain} textMute={textMute}
+                <SettingsSection title="Modes" aria-label="Modes" open={modesOpen} onToggle={() => setModesOpen(o => !o)} border={border} textMain={textMain} textMute={textMute}
                   icon={<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>}>
                   {/* Simple mode */}
                   <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 0" }}>
@@ -5157,7 +6896,7 @@ export default function App() {
                   </div>
                 </SettingsSection>
 
-                <SettingsSection title="Themes" open={themesOpen} onToggle={() => setThemesOpen(o => !o)} border={border} textMain={textMain} textMute={textMute}
+                <SettingsSection title="Themes" aria-label="Themes" open={themesOpen} onToggle={() => setThemesOpen(o => !o)} border={border} textMain={textMain} textMute={textMute}
                   icon={<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>}>
                   {/* Dark mode toggle */}
                   <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 0" }}>
@@ -5183,13 +6922,21 @@ export default function App() {
                   </div>
                 </SettingsSection>
 
-                <SettingsSection title="Data" open={dataOpen} onToggle={() => setDataOpen(o => !o)} border={border} textMain={textMain} textMute={textMute}
+                <SettingsSection title="Data" aria-label="Data" open={dataOpen} onToggle={() => setDataOpen(o => !o)} border={border} textMain={textMain} textMute={textMute}
                   icon={<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>}>
                   {/* Export backup */}
                   <button onClick={() => { haptic(6); exportData(); }}
                     style={{ width:"100%",display:"flex",alignItems:"center",gap:10,padding:"10px 0",background:"none",border:"none",cursor:"pointer" }}>
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                     <div style={{ flex:1,textAlign:"left" }}><p style={{ margin:0,fontSize:14,color:textMain }}>Export backup</p><p style={{ margin:0,fontSize:11,color:textMute }}>Download all your data as a file</p></div>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><polyline points="9 18 15 12 9 6"/></svg>
+                  </button>
+
+                  {/* Bank statement CSV import */}
+                  <button onClick={() => { haptic(6); setShowSettings(false); setShowImport(true); }}
+                    style={{ width:"100%",display:"flex",alignItems:"center",gap:10,padding:"10px 0",background:"none",border:"none",cursor:"pointer" }}>
+                    <span aria-hidden="true" style={{ fontSize:15,width:16,textAlign:"center" }}>📄</span>
+                    <div style={{ flex:1,textAlign:"left" }}><p style={{ margin:0,fontSize:14,color:textMain }}>Import bank statement</p><p style={{ margin:0,fontSize:11,color:textMute }}>Add spends from your bank's CSV export</p></div>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><polyline points="9 18 15 12 9 6"/></svg>
                   </button>
 
@@ -5204,13 +6951,13 @@ export default function App() {
                   <p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>Importing overwrites everything currently on this device with the backup file.</p>
                 </SettingsSection>
 
-                <SettingsSection title="Security" open={securityOpen} onToggle={() => setSecurityOpen(o => !o)} border={border} textMain={textMain} textMute={textMute}
+                <SettingsSection title="Security" aria-label="Security" open={securityOpen} onToggle={() => setSecurityOpen(o => !o)} border={border} textMain={textMain} textMute={textMute}
                   icon={<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>}>
                   {/* Change PIN */}
                   <button onClick={() => { resetPin(); setShowSettings(false); }}
                     style={{ width:"100%",display:"flex",alignItems:"center",gap:10,padding:"10px 0",background:"none",border:"none",cursor:"pointer" }}>
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                    <div style={{ flex:1,textAlign:"left" }}><p style={{ margin:0,fontSize:14,color:textMain }}>Change PIN</p><p style={{ margin:0,fontSize:11,color:textMute }}>Clears current PIN and biometrics</p></div>
+                    <div style={{ flex:1,textAlign:"left" }}><p style={{ margin:0,fontSize:14,color:textMain }}>{hasStoredPin() ? "Change PIN" : "Set up a PIN"}</p><p style={{ margin:0,fontSize:11,color:textMute }}>{hasStoredPin() ? "Clears the current PIN and biometrics" : "Lock the app with a 4- or 6-digit PIN"}</p></div>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><polyline points="9 18 15 12 9 6"/></svg>
                   </button>
 
@@ -5223,7 +6970,7 @@ export default function App() {
                   </button>
                 </SettingsSection>
 
-                <p style={{ margin:"16px 0 0",fontSize:11,color:textMute,textAlign:"center" }}>mySpendr v3.0 · your money, your streak</p>
+                <p style={{ margin:"16px 0 0",fontSize:11,color:textMute,textAlign:"center" }}>mySpendr v3.4 · your money, your streak</p>
               </div>
             </div>
           </>
