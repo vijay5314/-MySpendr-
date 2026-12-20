@@ -37,6 +37,8 @@ const KEYS = {
   ONBOARD:    "myspendr_onboard_v1",
   NW_HISTORY: "myspendr_nw_history_v1",
   MY_UPI:     "myspendr_upi_v1",
+  THEME2_SEEN:"myspendr_theme2_seen_v1",
+  TIER:       "myspendr_tier_v1",
 };
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -86,12 +88,13 @@ const RECUR_FREQ_SAFE = ["Monthly", "Weekly", "Yearly"];
 // Retro cards share one visual language: thick ink outline, hard offset
 // shadow, square corners. Derived in one place so a card looks the same
 // wherever it is rendered.
-const RETRO_SHADOW = "4px 4px 0px 0px rgba(14,28,84,1)";
+const RETRO_RUNTIME = { ink: "#0E1C54" };
+function rShadow(n = 4) { return `${n}px ${n}px 0px 0px ${RETRO_RUNTIME.ink}`; }
 function cardChrome(isRetro, border) {
   return {
     width:  isRetro ? "2.5px" : "1px",
     border: `${isRetro ? "2.5px" : "1px"} solid ${border}`,
-    shadow: isRetro ? RETRO_SHADOW : "none",
+    shadow: isRetro ? rShadow() : "none",
     radius: isRetro ? 0 : 16,
   };
 }
@@ -99,6 +102,15 @@ function cardChrome(isRetro, border) {
 // Money is kept to 2 decimals at every write so repeated splits, refunds and
 // currency conversions can't accumulate floating-point dust (0.1 + 0.2 …).
 function round2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+// "₹1.58L", "₹15.4K", "₹2.1Cr" for small tiles.
+function compactINR(n) {
+  const v = Math.round(Number(n) || 0), a = Math.abs(v), s = v < 0 ? "-" : "";
+  const trim = x => x.toFixed(x >= 100 ? 0 : x >= 10 ? 1 : 2).replace(/\.?0+$/, "");
+  if (a >= 1e7) return `${s}₹${trim(a / 1e7)}Cr`;
+  if (a >= 1e5) return `${s}₹${trim(a / 1e5)}L`;
+  if (a >= 1e3) return `${s}₹${trim(a / 1e3)}K`;
+  return `${s}₹${a}`;
+}
 function asArray(v)  { return Array.isArray(v) ? v : []; }
 function asObject(v) { return v && typeof v === "object" && !Array.isArray(v) ? v : {}; }
 function asNumber(v, fallback = 0) { const n = Number(v); return Number.isFinite(n) ? n : fallback; }
@@ -650,10 +662,10 @@ function StreakCard({ streak, todayLogged, last14, freezeData, canFreeze, freeze
             borderRadius: isRetro ? 0 : 12,
             border: isRetro ? `2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}` : "none",
             background: todayLogged ? (isRetro ? (dark?RETRO_THEME_DARK.subbg:RETRO_THEME.subbg) : subbg) : accent,
-            color: todayLogged ? textMute : (isRetro ? (dark?RETRO_THEME_DARK.border:RETRO_THEME.border) : "#fff"),
+            color: todayLogged ? textMute : (isRetro ? (dark?onAccent(accent):RETRO_THEME.border) : onAccent(accent)),
             fontSize: 14, fontWeight: isRetro ? 800 : 700,
             cursor: todayLogged ? "default" : "pointer",
-            boxShadow: isRetro && !todayLogged ? "3px 3px 0px 0px rgba(14,28,84,1)" : "none",
+            boxShadow: isRetro && !todayLogged ? rShadow(3) : "none",
           }}>
           {todayLogged ? "Logged today ✓" : "Log a no-spend day"}
         </button>
@@ -987,17 +999,19 @@ const RETRO_THEME = {
 // reads (dark?RETRO_THEME_DARK:RETRO_THEME).<key> instead, so "Retro theme"
 // and "Dark mode" can be combined.
 const RETRO_THEME_DARK = {
-  bg:          "#20242b",
-  cardBg:      "#2b3038",
-  border:      "#eef1f4",
-  textMain:    "#eef1f4",
-  textMute:    "#96a1ac",
-  inputBg:     "#2b3038",
-  inputBorder: "#eef1f4",
-  subbg:       "#353b45",
-  teal:        "#b91c1c",
-  orange:      "#137a3a",
-  yellow:      "#ffd93d",
+  // "Arcade": near-black, cream outlines. The primary accent (`orange`) is
+  // replaced at runtime by your net worth tier colour — see `accent` in App.
+  bg:          "#111111",
+  cardBg:      "#1B1B1B",
+  border:      "#F7F3E8",
+  textMain:    "#F7F3E8",
+  textMute:    "#A3A09A",
+  inputBg:     "#1B1B1B",
+  inputBorder: "#F7F3E8",
+  subbg:       "#262626",
+  teal:        "#38D6CF",
+  orange:      "#D4D7DD",
+  yellow:      "#FFE066",
 };
 const CAT_PALETTE = [
   { bg:"#fee2e2",text:"#dc2626",darkBg:"#450a0a",darkText:"#fca5a5" },
@@ -1089,6 +1103,10 @@ function avatarColor(name, retro) {
 function getInitials(name) {
   if (!name) return "?";
   return name.trim().split(" ").slice(0,2).map(w => w[0].toUpperCase()).join("");
+}
+function getDayPart() {
+  const h = nowIST().getHours();
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 }
 function getGreeting(name) {
   const h = nowIST().getHours();
@@ -1306,15 +1324,15 @@ class ErrorBoundary extends React.Component {
       const { dark } = this.props;
       const btn = { border:"none", borderRadius:12, padding:"10px 18px", fontSize:14, fontWeight:600, cursor:"pointer" };
       return (
-        <div style={{ minHeight: "100vh", background: dark ? "#030712" : "#f8fafc", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 32, fontFamily: "'DM Sans', sans-serif" }}>
+        <div style={{ minHeight: "100vh", background: dark ? tn("#030712") : "#f8fafc", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 32, fontFamily: "'DM Sans', sans-serif" }}>
           <div style={{ fontSize: 48, marginBottom: 16 }}>⚠️</div>
-          <h2 style={{ margin: "0 0 8px", color: dark ? "#f9fafb" : "#111827", fontSize: 20, fontWeight: 700 }}>Something went wrong</h2>
+          <h2 style={{ margin: "0 0 8px", color: dark ? "#f9fafb" : tn("#111827"), fontSize: 20, fontWeight: 700 }}>Something went wrong</h2>
           <p style={{ margin: "0 0 24px", color: "#6b7280", fontSize: 14, textAlign: "center", maxWidth: 320 }}>
             {this.state.error.message || "An unexpected error occurred."}
           </p>
           <div style={{ display:"flex", flexDirection:"column", gap:8, width:"100%", maxWidth:260 }}>
             <button onClick={() => this.setState({ error: null })} style={{ ...btn, background:"#4f46e5", color:"#fff" }}>Try again</button>
-            <button onClick={() => { try { downloadBackup(); } catch { /* nothing to save */ } }} style={{ ...btn, background:dark?"#1f2937":"#e5e7eb", color:dark?"#f9fafb":"#111827" }}>Download backup</button>
+            <button onClick={() => { try { downloadBackup(); } catch { /* nothing to save */ } }} style={{ ...btn, background:dark?tn("#1f2937"):"#e5e7eb", color:dark?"#f9fafb":tn("#111827") }}>Download backup</button>
             <button onClick={() => this.resetData()} style={{ ...btn, background:"none", color:"#ef4444", border:"1px solid #ef4444" }}>Reset app data</button>
           </div>
         </div>
@@ -1330,7 +1348,7 @@ class ErrorBoundary extends React.Component {
 function Toast({ msg }) {
   if (!msg) return null;
   return (
-    <div style={{ position:"fixed",top:"env(safe-area-inset-top,16px)",left:"50%",transform:"translateX(-50%)",zIndex:999,background:"var(--accent)",color:"#fff",padding:"10px 20px",borderRadius:12,fontSize:13,fontWeight:500,boxShadow:"0 4px 20px rgba(0,0,0,0.2)",whiteSpace:"nowrap",pointerEvents:"none" }}>
+    <div style={{ position:"fixed",top:"env(safe-area-inset-top,16px)",left:"50%",transform:"translateX(-50%)",zIndex:999,background:"var(--accent)",color:"var(--on-accent, #fff)",padding:"10px 20px",borderRadius:12,fontSize:13,fontWeight:500,boxShadow:"0 4px 20px rgba(0,0,0,0.2)",whiteSpace:"nowrap",pointerEvents:"none" }}>
       {msg}
     </div>
   );
@@ -1441,7 +1459,7 @@ function ReminderBanner({ item, onDismiss, onPay, dark }) {
         <div style={{ flex:1,minWidth:0 }}>
           <div style={{ display:"flex",alignItems:"center",gap:6,marginBottom:2 }}>
             <span style={{ fontSize:14,fontWeight:700,color:accent }}>{item.name}</span>
-            <span style={{ fontSize:11,fontWeight:600,padding:"1px 7px",borderRadius:99,background:accent,color:"#fff" }}>{label}</span>
+            <span style={{ fontSize:11,fontWeight:600,padding:"1px 7px",borderRadius:99,background:accent,color:onAccent(accent) }}>{label}</span>
           </div>
           <div style={{ fontSize:12,color:dark?"#9ca3af":"#6b7280" }}>₹{item.amount.toLocaleString("en-IN")} · due {item.dueDateStr}</div>
         </div>
@@ -1584,11 +1602,11 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
     reject();
   }
 
-  const bg       = isRetro ? (dark?RETRO_THEME_DARK.bg:RETRO_THEME.bg)       : dark ? "#030712" : "#f8fafc";
-  const card     = isRetro ? (dark?RETRO_THEME_DARK.cardBg:RETRO_THEME.cardBg)   : dark ? "#111827" : "#ffffff";
-  const textMain = isRetro ? (dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain) : dark ? "#f9fafb" : "#111827";
+  const bg       = isRetro ? (dark?RETRO_THEME_DARK.bg:RETRO_THEME.bg)       : dark ? tn("#030712") : "#f8fafc";
+  const card     = isRetro ? (dark?RETRO_THEME_DARK.cardBg:RETRO_THEME.cardBg)   : dark ? tn("#111827") : "#ffffff";
+  const textMain = isRetro ? (dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain) : dark ? "#f9fafb" : tn("#111827");
   const textMute = isRetro ? (dark?RETRO_THEME_DARK.textMute:RETRO_THEME.textMute) : dark ? "#6b7280" : "#9ca3af";
-  const inkBorder = isRetro ? (dark?RETRO_THEME_DARK.border:RETRO_THEME.border) : (dark ? "#1f2937" : "#e5e7eb");
+  const inkBorder = isRetro ? (dark?RETRO_THEME_DARK.border:RETRO_THEME.border) : (dark ? tn("#1f2937") : "#e5e7eb");
 
   if (offerBioSetup) return (
     <div className={isRetro?"retro-sharp":undefined} style={{ minHeight:"100vh",background:bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",fontFamily:"'DM Sans',sans-serif",padding:24 }}>
@@ -1598,7 +1616,7 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
         <h1 style={{ margin:0,fontSize:22,fontWeight:isRetro?800:700,color:textMain,textAlign:"center",letterSpacing:"-0.5px" }}>Enable Face ID / Fingerprint?</h1>
         <p style={{ margin:"0 0 24px",fontSize:13,color:textMute,textAlign:"center",lineHeight:1.6 }}>Skip the PIN next time and unlock instantly with your device biometrics.</p>
         {bioError && <p style={{ margin:"0 0 8px",fontSize:12,color:"#ef4444",textAlign:"center" }}>{bioError}</p>}
-        <button onClick={tryRegister} disabled={bioLoading} style={{ width:"100%",padding:14,border:isRetro?`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none",background:safeAccent,color:isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):"#fff",fontSize:15,fontWeight:isRetro?800:700,cursor:"pointer",opacity:bioLoading?0.7:1,boxShadow:isRetro?"3px 3px 0px 0px rgba(14,28,84,1)":"none" }}>
+        <button onClick={tryRegister} disabled={bioLoading} style={{ width:"100%",padding:14,border:isRetro?`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none",background:safeAccent,color:isRetro?(dark?onAccent(safeAccent):RETRO_THEME.border):onAccent(safeAccent),fontSize:15,fontWeight:isRetro?800:700,cursor:"pointer",opacity:bioLoading?0.7:1,boxShadow:isRetro?rShadow(3):"none" }}>
           {bioLoading ? "Setting up…" : "Enable Biometrics"}
         </button>
         <button onClick={() => { setOfferBioSetup(false); onUnlock(); }} style={{ background:"none",border:"none",cursor:"pointer",color:textMute,fontSize:13,textDecoration:"underline" }}>Skip for now</button>
@@ -1636,21 +1654,21 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
         )}
         <div style={{ display:"flex",gap:14,marginBottom:32,animation:shake?"shake 0.4s ease":"none" }}>
           {Array.from({ length: pinLen }, (_, i) => i).map(i => (
-            <div key={i} style={{ width:14,height:14,background:digits.length>i?safeAccent:(isRetro?(dark?RETRO_THEME_DARK.cardBg:RETRO_THEME.cardBg):dark?"#1f2937":"#e5e7eb"),border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`2px solid ${digits.length>i?safeAccent:(dark?"#374151":"#d1d5db")}`,transition:"background 0.15s" }} />
+            <div key={i} style={{ width:14,height:14,background:digits.length>i?safeAccent:(isRetro?(dark?RETRO_THEME_DARK.cardBg:RETRO_THEME.cardBg):dark?tn("#1f2937"):"#e5e7eb"),border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`2px solid ${digits.length>i?safeAccent:(dark?tn("#374151"):"#d1d5db")}`,transition:"background 0.15s" }} />
           ))}
         </div>
         <div style={{ display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:12,width:"100%",maxWidth:280 }}>
           {[1,2,3,4,5,6,7,8,9,"",0,"⌫"].map((k,i) => (
             k === "" ? <div key={i}/> :
             <button key={i} onClick={() => k==="⌫" ? del() : press(k)} disabled={padDisabled}
-              style={{ height:64,opacity:padDisabled?0.4:1,border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`1px solid ${inkBorder}`,background:k==="⌫"?(isRetro?(dark?RETRO_THEME_DARK.subbg:RETRO_THEME.subbg):dark?"#1f2937":"#f3f4f6"):card,color:textMain,fontSize:k==="⌫"?20:22,fontWeight:isRetro?800:600,cursor:"pointer",fontFamily:"'DM Mono',monospace",boxShadow:isRetro?"2px 2px 0px 0px rgba(14,28,84,0.35)":"none" }}>
+              style={{ height:64,opacity:padDisabled?0.4:1,border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`1px solid ${inkBorder}`,background:k==="⌫"?(isRetro?(dark?RETRO_THEME_DARK.subbg:RETRO_THEME.subbg):dark?tn("#1f2937"):"#f3f4f6"):card,color:textMain,fontSize:k==="⌫"?20:22,fontWeight:isRetro?800:600,cursor:"pointer",fontFamily:"'DM Mono',monospace",boxShadow:isRetro?"2px 2px 0px 0px rgba(14,28,84,0.35)":"none" }}>
               {k}
             </button>
           ))}
         </div>
         {mode === "enter" && bioAvail && (
           <button onClick={tryVerify} disabled={bioLoading}
-            style={{ marginTop:20,display:"flex",alignItems:"center",gap:8,background:isRetro?card:"none",border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`1px solid ${dark?"#374151":"#e5e7eb"}`,padding:"10px 20px",cursor:"pointer",color:isRetro?(dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain):dark?"#9ca3af":"#6b7280",fontSize:13,fontWeight:isRetro?700:500,opacity:bioLoading?0.6:1 }}>
+            style={{ marginTop:20,display:"flex",alignItems:"center",gap:8,background:isRetro?card:"none",border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`1px solid ${dark?tn("#374151"):"#e5e7eb"}`,padding:"10px 20px",cursor:"pointer",color:isRetro?(dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain):dark?"#9ca3af":"#6b7280",fontSize:13,fontWeight:isRetro?700:500,opacity:bioLoading?0.6:1 }}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}>
               <path d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 008 11a4 4 0 118 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0015.171 17m3.839-1.132c.09-.52.138-1.05.138-1.587 0-3.038-1.362-5.762-3.509-7.6"/>
             </svg>
@@ -1700,7 +1718,7 @@ function CategoryBubbles({ categories, catTotals, getCatStyle, getCatAccent, onS
       <button onClick={() => setOpen(o => !o)}
         style={{ width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",background:cardBg,border:cardBorder,borderRadius:R_card===0?0:(open?"16px 16px 0 0":16),boxShadow:open?"none":cardShadow,padding:"10px 14px",cursor:"pointer" }}>
         <div style={{ display:"flex",alignItems:"center",gap:8 }}>
-          <span style={{ fontSize:13,fontWeight:600,color:dark?"#f9fafb":"#111827" }}>Categories</span>
+          <span style={{ fontSize:13,fontWeight:600,color:dark?"#f9fafb":tn("#111827") }}>Categories</span>
           {totalSpent>0 && <span style={{ fontSize:12,color:textMute }}>₹{totalSpent.toLocaleString("en-IN")} total</span>}
         </div>
         <div style={{ transform:open?"rotate(180deg)":"rotate(0deg)",transition:"transform 0.2s" }}>
@@ -1710,9 +1728,9 @@ function CategoryBubbles({ categories, catTotals, getCatStyle, getCatAccent, onS
       {open && (
         <div style={{ background:cardBg,border:cardBorder,borderTop:"none",borderRadius:R_card===0?0:"0 0 16px 16px",padding:"12px 14px 14px",boxShadow:cardShadow }}>
           {totalSpent > 0 && (
-            <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:14,paddingBottom:14,borderBottom:`1px solid ${dark?"#1f2937":"#f3f4f6"}` }}>
+            <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:14,paddingBottom:14,borderBottom:`1px solid ${dark?tn("#1f2937"):"#f3f4f6"}` }}>
               <svg width="180" height="180" viewBox="0 0 180 180" style={{ flexShrink:0,overflow:"visible" }}>
-                <circle cx={CX} cy={CY} r={R} fill="none" stroke={dark?"#1f2937":"#f3f4f6"} strokeWidth={SW}/>
+                <circle cx={CX} cy={CY} r={R} fill="none" stroke={dark?tn("#1f2937"):"#f3f4f6"} strokeWidth={SW}/>
                 {segments.map(seg => (
                   <circle key={seg.name} cx={CX} cy={CY} r={R} fill="none" stroke={seg.accent}
                     strokeWidth={hovered===seg.name?SW+5:SW}
@@ -1726,7 +1744,7 @@ function CategoryBubbles({ categories, catTotals, getCatStyle, getCatAccent, onS
                   />
                 ))}
                 <text x={CX} y={CY-6} textAnchor="middle" style={{ fontSize:10,fill:textMute,fontFamily:"DM Sans,sans-serif" }}>{displayLabel}</text>
-                <text x={CX} y={CY+12} textAnchor="middle" style={{ fontSize:15,fontWeight:700,fill:dark?"#f9fafb":"#111827",fontFamily:"DM Mono,monospace" }}>₹{displayVal.toLocaleString("en-IN")}</text>
+                <text x={CX} y={CY+12} textAnchor="middle" style={{ fontSize:15,fontWeight:700,fill:dark?"#f9fafb":tn("#111827"),fontFamily:"DM Mono,monospace" }}>₹{displayVal.toLocaleString("en-IN")}</text>
               </svg>
               <div style={{ flex:1,display:"flex",flexDirection:"column",gap:6 }}>
                 {segments.map(seg => (
@@ -1734,7 +1752,7 @@ function CategoryBubbles({ categories, catTotals, getCatStyle, getCatAccent, onS
                     onClick={() => { onSelect(seg.name); }}
                     style={{ display:"flex",alignItems:"center",gap:6,background:hovered===seg.name?(dark?"rgba(255,255,255,0.05)":"rgba(0,0,0,0.03)"):"transparent",border:"none",borderRadius:8,padding:"3px 6px",cursor:"pointer",width:"100%",textAlign:"left" }}>
                     <div style={{ width:8,height:8,borderRadius:"50%",background:seg.accent,flexShrink:0 }}/>
-                    <span style={{ flex:1,fontSize:11,color:dark?"#d1d5db":"#374151",fontWeight:hovered===seg.name?600:400,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{seg.name}</span>
+                    <span style={{ flex:1,fontSize:11,color:dark?"#d1d5db":tn("#374151"),fontWeight:hovered===seg.name?600:400,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{seg.name}</span>
                     <span style={{ fontSize:11,fontWeight:700,color:seg.accent,fontFamily:"'DM Mono',monospace" }}>{Math.round(seg.pct*100)}%</span>
                   </button>
                 ))}
@@ -1748,14 +1766,14 @@ function CategoryBubbles({ categories, catTotals, getCatStyle, getCatAccent, onS
             const acc = getCatAccent(cat.name);
             return (
               <button key={cat.name} onClick={() => { onSelect(cat.name); }}
-                style={{ width:"100%",display:"flex",alignItems:"center",gap:10,padding:"8px 0",background:"none",border:"none",cursor:"pointer",borderBottom:`1px solid ${dark?"#1f2937":"#f3f4f6"}` }}>
+                style={{ width:"100%",display:"flex",alignItems:"center",gap:10,padding:"8px 0",background:"none",border:"none",cursor:"pointer",borderBottom:`1px solid ${dark?tn("#1f2937"):"#f3f4f6"}` }}>
                 <span style={{ ...cs,width:28,height:28,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",fontSize:11,fontWeight:800,flexShrink:0 }}>{cat.name[0]}</span>
                 <div style={{ flex:1,textAlign:"left" }}>
                   <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4 }}>
-                    <span style={{ fontSize:13,fontWeight:600,color:dark?"#f9fafb":"#111827" }}>{cat.name}</span>
+                    <span style={{ fontSize:13,fontWeight:600,color:dark?"#f9fafb":tn("#111827") }}>{cat.name}</span>
                     <span style={{ fontSize:12,fontWeight:700,color:acc,fontFamily:"'DM Mono',monospace" }}>{spent>0?`₹${spent.toLocaleString("en-IN")}`:"-"}</span>
                   </div>
-                  <div style={{ width:"100%",height:5,borderRadius:99,background:dark?"#1f2937":"#f3f4f6",overflow:"hidden" }}>
+                  <div style={{ width:"100%",height:5,borderRadius:99,background:dark?tn("#1f2937"):"#f3f4f6",overflow:"hidden" }}>
                     <div style={{ height:5,borderRadius:99,width:`${pct}%`,background:acc,transition:"width 0.5s ease" }}/>
                   </div>
                 </div>
@@ -1808,7 +1826,7 @@ function SpendingTrendChart({ data, dark, cardBg, border, textMute, textMain, is
           const barH = max>0?Math.max(4,Math.round((d.total/max)*(H-10))):4;
           const y = H-barH;
           const isActive = d.isCurrent;
-          const col = isActive?(dark?"#818cf8":"#4f46e5"):(dark?"#374151":"#e5e7eb");
+          const col = isActive?(dark?"#818cf8":"#4f46e5"):(dark?tn("#374151"):"#e5e7eb");
           return (
             <g key={d.label}>
               <rect x={x} y={y} width={BAR_W} height={barH} rx={6} fill={col} style={{ transition:"height 0.5s,y 0.5s" }}/>
@@ -1817,7 +1835,7 @@ function SpendingTrendChart({ data, dark, cardBg, border, textMute, textMain, is
                   {d.total>=1000?(d.total/1000).toFixed(d.total%1000===0?0:1)+"k":d.total}
                 </text>
               )}
-              <text x={x+BAR_W/2} y={H+14} textAnchor="middle" style={{ fontSize:10,fill:isActive?(dark?"#f9fafb":"#111827"):textMute,fontWeight:isActive?700:400,fontFamily:"DM Sans,sans-serif" }}>
+              <text x={x+BAR_W/2} y={H+14} textAnchor="middle" style={{ fontSize:10,fill:isActive?(dark?"#f9fafb":tn("#111827")):textMute,fontWeight:isActive?700:400,fontFamily:"DM Sans,sans-serif" }}>
                 {d.label}
               </text>
             </g>
@@ -1837,7 +1855,7 @@ function SpendingTrendChart({ data, dark, cardBg, border, textMute, textMain, is
 function SettingsSection({ title, icon, open, onToggle, border, textMain, textMute, children }) {
   return (
     <div style={{ borderBottom:`1px solid ${border}` }}>
-      <button onClick={onToggle} style={{ width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 0",background:"none",border:"none",cursor:"pointer" }}>
+      <button onClick={onToggle} aria-expanded={!!open} style={{ width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 0",background:"none",border:"none",cursor:"pointer",fontFamily:"inherit" }}>
         <div style={{ display:"flex",alignItems:"center",gap:10 }}>{icon}<span style={{ fontSize:14,fontWeight:600,color:textMain }}>{title}</span></div>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ transform:open?"rotate(180deg)":"none",transition:"transform 0.2s",flexShrink:0 }}><polyline points="6 9 12 15 18 9"/></svg>
       </button>
@@ -2008,11 +2026,11 @@ function VoiceLogger({ categories, onAdd, dark, cardBg, border, textMute, textMa
       {supported && (
         <>
           <button onClick={listening?stop:start}
-            style={{ width:"100%",padding:"14px",borderRadius:14,border:"none",cursor:"pointer",background:listening?"#ef4444":safeAccent,color:"#fff",fontSize:15,fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center",gap:8,boxShadow:listening?"0 0 0 4px rgba(239,68,68,0.25)":"none",transition:"all 0.2s" }}>
+            style={{ width:"100%",padding:"14px",borderRadius:14,border:"none",cursor:"pointer",background:listening?"#ef4444":safeAccent,color:listening?"#fff":onAccent(safeAccent),fontSize:15,fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center",gap:8,boxShadow:listening?"0 0 0 4px rgba(239,68,68,0.25)":"none",transition:"all 0.2s" }}>
             <MicIcon size={18}/>{listening?"Stop Listening":"Tap to Speak"}
           </button>
           {listening && <div style={{ textAlign:"center",fontSize:12,color:safeAccent,marginTop:8,fontWeight:500 }}>🎙 Listening… speak now</div>}
-          {transcript && <div style={{ marginTop:10,padding:"10px 12px",background:dark?"#1f2937":"#f8fafc",borderRadius:10,fontSize:13,color:textMute,fontStyle:"italic" }}>"{transcript}"</div>}
+          {transcript && <div style={{ marginTop:10,padding:"10px 12px",background:dark?tn("#1f2937"):"#f8fafc",borderRadius:10,fontSize:13,color:textMute,fontStyle:"italic" }}>"{transcript}"</div>}
           {error && <p style={{ margin:"8px 0 0",fontSize:12,color:"#ef4444" }}>{error}</p>}
           {parsed?.amount && (
             <div style={{ marginTop:12,padding:"12px",background:dark?"#052e16":"#f0fdf4",borderRadius:12,border:dark?"1px solid #065f46":"1px solid #bbf7d0" }}>
@@ -2210,8 +2228,8 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
   // Persistence lives in App - see the KEYS.EMI effect there.
 
   const inputStyle = { background:inputBg,border:`1px solid ${inputBorder}`,color:textMain,borderRadius:12,padding:"8px 12px",fontSize:14,outline:"none",width:"100%",boxSizing:"border-box" };
-  const btnPrimary = { background:safeAccent,color:"#fff",border:"none",borderRadius:12,padding:"10px 16px",fontSize:14,fontWeight:600,cursor:"pointer" };
-  const btnSecondary = { background:dark?"#374151":"#f3f4f6",color:dark?"#d1d5db":"#374151",border:"none",borderRadius:12,padding:"8px 12px",fontSize:13,fontWeight:500,cursor:"pointer" };
+  const btnPrimary = { background:safeAccent,color:onAccent(safeAccent),border:"none",borderRadius:12,padding:"10px 16px",fontSize:14,fontWeight:600,cursor:"pointer" };
+  const btnSecondary = { background:dark?tn("#374151"):"#f3f4f6",color:dark?"#d1d5db":tn("#374151"),border:"none",borderRadius:12,padding:"8px 12px",fontSize:13,fontWeight:500,cursor:"pointer" };
   // FIX (mobile icon fit): 4px padding around a 14px icon gave a ~22px tap
   // target, well under the ~32-36px minimum for reliable mobile tapping. Now a
   // fixed 32x32 flex-centered hit area so Edit/Trash icons sit dead-center.
@@ -2276,7 +2294,7 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
               </div>
             </div>
             {principal>0 && rate>=0 && tenure>0 && (
-              <div style={{ background:dark?"#1f2937":"#f8fafc",borderRadius:10,padding:"10px 12px",marginBottom:8 }}>
+              <div style={{ background:dark?tn("#1f2937"):"#f8fafc",borderRadius:10,padding:"10px 12px",marginBottom:8 }}>
                 <p style={{ margin:0,fontSize:12,color:textMute }}>Monthly EMI</p>
                 <p style={{ margin:"2px 0 0",fontSize:22,fontWeight:800,color:safeAccent,fontFamily:"monospace" }}>₹{Math.round(calcEMI(Number(principal),Number(rate),Math.min(Number(tenure),MAX_TENURE))).toLocaleString("en-IN")}</p>
                 <p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>Total payable: ₹{Math.round(calcEMI(Number(principal),Number(rate),Math.min(Number(tenure),MAX_TENURE))*Math.min(Number(tenure),MAX_TENURE)).toLocaleString("en-IN")}</p>
@@ -2324,7 +2342,7 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
                 <div style={{ display:"flex",justifyContent:"space-between",fontSize:11,color:textMute,marginBottom:4 }}>
                   <span>{paidCount} paid</span><span>{remaining} remaining</span>
                 </div>
-                <div style={{ height:6,borderRadius:99,background:dark?"#1f2937":"#f3f4f6",overflow:"hidden" }}>
+                <div style={{ height:6,borderRadius:99,background:dark?tn("#1f2937"):"#f3f4f6",overflow:"hidden" }}>
                   <div style={{ height:6,borderRadius:99,width:`${paidPct}%`,background:"linear-gradient(to right,#6366f1,#8b5cf6)",transition:"width 0.5s" }}/>
                 </div>
                 <p className={mny} style={{ margin:"3px 0 0",fontSize:11,color:textMute }}>{paidPct}% complete · ₹{Math.round(loan.emi*remaining).toLocaleString("en-IN")} outstanding</p>
@@ -2342,7 +2360,7 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
                 {(() => {
                   const imp = isValidAmount(prepay) ? prepaymentImpact(loan, Number(prepay)) : null;
                   return (
-                    <div style={{ padding:"12px 16px",borderBottom:`1px solid ${border}`,background:dark?"#111827":"#f8fafc" }}>
+                    <div style={{ padding:"12px 16px",borderBottom:`1px solid ${border}`,background:dark?tn("#111827"):"#f8fafc" }}>
                       <p style={{ margin:"0 0 6px",fontSize:12,fontWeight:700,color:textMain }}>Prepayment calculator</p>
                       <input type="number" inputMode="decimal" value={prepay} onChange={e => setPrepay(e.target.value)} placeholder="Lump sum to prepay ₹" style={{ ...inputStyle,marginBottom:6 }}/>
                       {imp ? (
@@ -2360,7 +2378,7 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
                 })()}
                 <table style={{ width:"100%",borderCollapse:"collapse",fontSize:12 }}>
                   <thead>
-                    <tr style={{ background:dark?"#1f2937":"#f8fafc" }}>
+                    <tr style={{ background:dark?tn("#1f2937"):"#f8fafc" }}>
                       {["Mo","EMI","Principal","Interest","Balance"].map(h => (
                         <th key={h} style={{ padding:"6px 10px",textAlign:"right",fontWeight:600,color:textMute,whiteSpace:"nowrap" }}>{h}</th>
                       ))}
@@ -2483,7 +2501,7 @@ function MonthlyReport({ month, expenses, pot, banks, cards, excludedCats, getCa
     }
   }
 
-  const tile = { background: isRetro ? cardBg : (dark ? "#1f2937" : "#f8fafc"), border: isRetro ? cardBorder : "none", borderRadius: isRetro ? 0 : 10, padding: "8px 10px", minWidth: 0 };
+  const tile = { background: isRetro ? cardBg : (dark ? tn("#1f2937") : "#f8fafc"), border: isRetro ? cardBorder : "none", borderRadius: isRetro ? 0 : 10, padding: "8px 10px", minWidth: 0 };
 
   return (
     <div style={{ marginBottom: 12 }}>
@@ -2523,7 +2541,7 @@ function MonthlyReport({ month, expenses, pot, banks, cards, excludedCats, getCa
                     <span style={{ ...getCatStyle(name), padding: "1px 8px", borderRadius: 99, fontSize: 11, fontWeight: 600 }}>{name}</span>
                     <span className={mny} style={{ fontWeight: 700, color: textMain, fontFamily: "'DM Mono',monospace" }}>₹{total.toLocaleString("en-IN")} <span style={{ color: textMute, fontWeight: 500 }}>· {data.spent > 0 ? Math.round((total / data.spent) * 100) : 0}%</span></span>
                   </div>
-                  <div style={{ height: 5, borderRadius: 99, background: dark ? "#1f2937" : "#f3f4f6", overflow: "hidden" }}>
+                  <div style={{ height: 5, borderRadius: 99, background: dark ? tn("#1f2937") : "#f3f4f6", overflow: "hidden" }}>
                     <div style={{ height: "100%", width: `${Math.round((total / maxCat) * 100)}%`, background: getCatAccent(name) }} />
                   </div>
                 </div>
@@ -2553,7 +2571,7 @@ function MonthlyReport({ month, expenses, pot, banks, cards, excludedCats, getCa
                 return (
                   <div key={i} title={`${i + 1} ${MONTH_LABELS[data.m - 1]}: ₹${v.toLocaleString("en-IN")}`}
                     style={{ aspectRatio: "1 / 1", borderRadius: isRetro ? 0 : 4, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10,
-                      background: lvl === 0 ? (dark ? "#1f2937" : "#f3f4f6") : accent, opacity: lvl === 0 ? 1 : 0.3 + lvl * 0.175,
+                      background: lvl === 0 ? (dark ? tn("#1f2937") : "#f3f4f6") : accent, opacity: lvl === 0 ? 1 : 0.3 + lvl * 0.175,
                       color: lvl >= 3 ? "#fff" : textMute }}>{i + 1}</div>
                 );
               })}
@@ -2595,6 +2613,296 @@ function MonthlyReport({ month, expenses, pot, banks, cards, excludedCats, getCa
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 2.0 "BLACK CARD" THEME
+// ════════════════════════════════════════════════════════════════════════════
+// Dark-first palette with a light variant. 1.0 Classic and Retro stay
+// available as app styles in Settings.
+const LUXE = {
+  dark:  { bg:"#0A0A0B", cardBg:"#141416", border:"#26262A", textMain:"#F5F5F7", textMute:"#9A9AA3", inputBg:"#1C1C1F", inputBorder:"#2E2E33", subbg:"#1C1C1F", accent:"#6EE7B7", nav:"rgba(10,10,11,0.94)" },
+  light: { bg:"#F4F4F6", cardBg:"#FFFFFF", border:"#E6E6EA", textMain:"#0A0A0B", textMute:"#5E5E66", inputBg:"#FFFFFF", inputBorder:"#DCDCE1", subbg:"#F0F0F3", accent:"#0B7A55", nav:"rgba(255,255,255,0.94)" },
+};
+// Readable text for anything drawn on the accent: dark ink on light accents
+// (2.0's mint, 1.0's dark-mode sky blue), white on deep ones.
+// While 2.0 is active, 1.0's slate/navy dark tones that are hard-coded
+// around the app render as 2.0's neutral blacks instead. App sets the flag at
+// the top of each render (parents render before children, so the whole tree
+// sees the same value). 1.0 Classic and Retro are untouched.
+const THEME_RUNTIME = { luxe: false };
+const LUXE_TONE = { "#030712":"#0A0A0B", "#0f172a":"#0A0A0B", "#111827":"#141416", "#0a1628":"#141416", "#1f2937":"#1C1C1F", "#1e293b":"#26262A", "#1e3a5f":"#26262A", "#374151":"#2E2E33" };
+function tn(c) { return THEME_RUNTIME.luxe ? (LUXE_TONE[c] || c) : c; }
+function onAccent(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return "#FFFFFF";
+  const n = parseInt(m[1], 16);
+  const lin = c => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+  return L > 0.4 ? "#0A0A0B" : "#FFFFFF";
+}
+
+// Line icons for the common categories (Recent card tiles).
+const CAT_GLYPHS = {
+  food:          "M7 3v8a2 2 0 0 0 2 2v8M7 3v5M11 3v8a2 2 0 0 1-2 2M17 3c-1.7 1.3-2.5 3.3-2.5 6s.8 4 2.5 4v8",
+  groceries:     "M5 8h14l-1.5 11a2 2 0 0 1-2 1.7h-7a2 2 0 0 1-2-1.7zM9 8V6a3 3 0 0 1 6 0v2",
+  travel:        "M5 17h14M6 17l1.5-6h9l1.5 6M7 17v2M17 17v2M8.5 11 10 7h4l1.5 4",
+  shopping:      "M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4zM3 6h18M16 10a4 4 0 0 1-8 0",
+  bills:         "M6 2h12v20l-3-2-3 2-3-2-3 2zM9 7h6M9 11h6M9 15h4",
+  entertainment: "M4 5h16v14H4zM4 9h16M8 5v4M12 5v4M16 5v4",
+  health:        "M12 21s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.6-7 10-7 10z",
+  others:        "M5 5h4v4H5zM15 5h4v4h-4zM5 15h4v4H5zM15 15h4v4h-4z",
+};
+
+// ── Net worth tiers ────────────────────────────────────────────────────────
+// Bronze below ₹1 lakh, Silver from ₹1 lakh, Gold from ₹10 lakh. Each tier
+// has its own card finish and its own accent for the 2.0 style (a deeper
+// shade in light mode so text on it stays readable).
+const TIER_SILVER_AT = 100000;
+const TIER_GOLD_AT = 1000000;
+const TIER_ORDER = ["bronze", "silver", "gold"];
+const TIERS = {
+  bronze: { name:"Bronze", card:"linear-gradient(125deg,#EBC09A 0%,#B97C4E 38%,#E0AD82 62%,#99603A 100%)", ink:"#2B1608", sub:"#5A3418", accentDark:"#D9A273", accentLight:"#8A5428" },
+  silver: { name:"Silver", card:"linear-gradient(125deg,#EDEDF0 0%,#B9BAC0 38%,#E4E5E9 62%,#A3A4AA 100%)", ink:"#0A0A0B", sub:"#3A3A40", accentDark:"#D4D7DD", accentLight:"#5B626C" },
+  gold:   { name:"Gold",   card:"linear-gradient(125deg,#F7E6A8 0%,#D4AF37 38%,#F2DA8A 62%,#B08A1E 100%)", ink:"#231A02", sub:"#5A4608", accentDark:"#E5C35C", accentLight:"#8A6A12" },
+};
+function tierFor(nw) { return nw >= TIER_GOLD_AT ? "gold" : nw >= TIER_SILVER_AT ? "silver" : "bronze"; }
+// Moving up happens the moment a line is crossed. Moving down waits until net
+// worth is 2% under the line, so a balance hovering right at ₹1 lakh doesn't
+// flip tiers (and nag) every time a small expense is logged.
+function nextTier(prev, nw) {
+  const raw = tierFor(nw);
+  if (!prev || TIER_ORDER.indexOf(raw) >= TIER_ORDER.indexOf(prev)) return raw;
+  const line = prev === "gold" ? TIER_GOLD_AT : TIER_SILVER_AT;
+  return nw >= line * 0.98 ? prev : raw;
+}
+function tierLine(tier) { return tier === "gold" ? TIER_GOLD_AT : tier === "silver" ? TIER_SILVER_AT : 0; }
+function lakhs(n) { const v = n / 100000; return `₹${Number.isInteger(v) ? v : v.toFixed(1)} lakh`; }
+function TierMedal({ tier, size = 44 }) {
+  const t = TIERS[tier];
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 44 44" style={{ flexShrink:0 }}>
+      <circle cx="22" cy="22" r="20" fill={t.ink} opacity="0.12"/>
+      <circle cx="22" cy="22" r="15" fill="none" stroke={t.ink} strokeWidth="1.6" opacity="0.55"/>
+      <path d="M22 13.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" fill={t.ink}/>
+    </svg>
+  );
+}
+
+// ── Swipeable account stack (Home, 2.0) ────────────────────────────────────
+// One card per money source: net worth first, then every bank account, every
+// credit card, cash and savings, and an "add" card at the end. Snaps card to
+// card on swipe; dots show (and jump to) the position.
+const BANK_FINISHES = [
+  { bg:"linear-gradient(125deg,#2A3756 0%,#141C30 55%,#202B47 100%)", border:"#36446A", sub:"#AEB8D0" },
+  { bg:"linear-gradient(125deg,#3B2550 0%,#1E1230 55%,#33204A 100%)", border:"#4E3468", sub:"#CBB8E0" },
+  { bg:"linear-gradient(125deg,#1F4650 0%,#0F262C 55%,#1B3E46 100%)", border:"#2C5A66", sub:"#A9D3DC" },
+];
+function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, retroInk, retroShadow }) {
+  const [idx, setIdx] = useState(0);
+  const ref = useRef(null);
+  const stepOf = el => (el && el.firstElementChild ? el.firstElementChild.offsetWidth + 12 : 1);
+  function onScroll(e) {
+    const el = e.currentTarget;
+    const i = Math.max(0, Math.min(items.length - 1, Math.round(el.scrollLeft / stepOf(el))));
+    if (i !== idx) setIdx(i);
+  }
+  function go(i) {
+    const el = ref.current;
+    if (!el) return;
+    const reduce = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    try { el.scrollTo({ left: i * stepOf(el), behavior: reduce ? "auto" : "smooth" }); } catch { el.scrollLeft = i * stepOf(el); }
+  }
+  const lab = { margin:0, fontSize:11, fontWeight:600, letterSpacing:"0.2em", textTransform:"uppercase" };
+  const big = { margin:"2px 0 0", fontSize:30, fontWeight:600, letterSpacing:"-0.03em", lineHeight:1.1 };
+  const chip = <div aria-hidden="true" style={{ width:40,height:30,borderRadius:6,background:"linear-gradient(135deg,#D4B15A,#9C7A2E)",flexShrink:0 }}/>;
+  const icon = (d, color) => <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink:0 }}><path d={d}/></svg>;
+  const fmt = n => `₹${Math.round(Number(n) || 0).toLocaleString("en-IN")}`;
+
+  function face(it) {
+    if (it.kind === "networth") { const t = TIERS[it.tier] || TIERS.silver; const nextT = TIER_ORDER[TIER_ORDER.indexOf(it.tier) + 1]; return {
+      style:{ background:t.card, color:t.ink },
+      body:(<>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start" }}>
+          <div style={{ minWidth:0 }}>
+            <p style={{ ...lab,color:t.sub }}>Net worth · {t.name}</p>
+            <p className={mny} style={{ margin:"6px 0 0",fontSize:36,fontWeight:600,letterSpacing:"-0.03em",lineHeight:1 }}>{it.amount < 0 ? "-" : ""}{fmt(Math.abs(it.amount))}</p>
+            {nextT && <p className={mny} style={{ margin:"6px 0 0",fontSize:12,fontWeight:500,color:t.sub }}>{fmt(Math.max(0, tierLine(nextT) - it.amount))} to {TIERS[nextT].name}</p>}
+          </div>
+          <TierMedal tier={it.tier || "silver"} size={40}/>
+        </div>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-end",gap:8 }}>
+          <div>
+            <p style={{ margin:0,fontSize:11,color:t.sub }}>{it.change != null ? "Since last month" : "Usable now"}</p>
+            <p className={mny} style={{ margin:"2px 0 0",fontSize:15,fontWeight:600,color:it.change != null && it.change < 0 ? "#9B1C1C" : "#0B6B47" }}>
+              {it.change != null ? `${it.change >= 0 ? "+" : "−"} ${fmt(Math.abs(it.change))}` : fmt(it.usable)}
+            </p>
+          </div>
+          <p style={{ margin:0,fontSize:12,fontWeight:600,letterSpacing:"0.18em",color:t.sub,textTransform:"uppercase",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",maxWidth:"55%" }}>{it.name}</p>
+        </div>
+      </>),
+    }; }
+    if (it.kind === "bank") { const f = BANK_FINISHES[it.finish % BANK_FINISHES.length]; return {
+      style:{ background:f.bg, border:`1px solid ${f.border}`, color:"#F5F5F7" },
+      body:(<>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8 }}>
+          <div style={{ minWidth:0 }}>
+            <p style={{ ...lab,color:f.sub }}>Bank{it.isDefault ? " · Default" : ""}</p>
+            <p style={{ margin:"4px 0 0",fontSize:16,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{it.title}</p>
+          </div>
+          {icon("M8.5 8.5a5 5 0 0 1 0 7M12 5a10 10 0 0 1 0 14M15.5 2a15 15 0 0 1 0 20", f.sub)}
+        </div>
+        <div><p style={{ margin:0,fontSize:11,color:f.sub }}>Available balance</p><p className={mny} style={big}>{fmt(it.amount)}</p></div>
+        <p style={{ margin:0,fontSize:11,color:f.sub }}>Tap to manage accounts</p>
+      </>),
+    }; }
+    if (it.kind === "credit") { const used = it.limit > 0 ? Math.min(100, Math.round((it.amount / it.limit) * 100)) : 0; return {
+      style:{ background:"linear-gradient(125deg,#1C1C20 0%,#0D0D0F 60%,#232327 100%)", border:"1px solid #303036", color:"#F5F5F7" },
+      body:(<>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8 }}>
+          <div style={{ minWidth:0 }}>
+            <p style={{ ...lab,color:"#9A9AA3" }}>Credit card</p>
+            <p style={{ margin:"4px 0 0",fontSize:16,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{it.title}</p>
+          </div>
+          {chip}
+        </div>
+        <div>
+          <p style={{ margin:0,fontSize:11,color:"#9A9AA3" }}>{it.amount > 0 ? `Outstanding · due ${formatDate(it.due)}` : "No dues"}</p>
+          <p className={mny} style={{ ...big,color:it.amount > 0 ? "#FF8A7A" : "#6EE7B7" }}>{fmt(it.amount)}</p>
+        </div>
+        <div>
+          <div style={{ height:4,borderRadius:4,background:"#2A2A2F" }}><div style={{ width:`${used}%`,height:4,borderRadius:4,background:"#FF8A7A" }}/></div>
+          <p className={mny} style={{ margin:"6px 0 0",fontSize:11,color:"#9A9AA3" }}>{fmt(Math.max(0, it.limit - it.amount))} available of {fmt(it.limit)}</p>
+        </div>
+      </>),
+    }; }
+    if (it.kind === "cash") return {
+      style:{ background:"linear-gradient(125deg,#134634 0%,#0A2A20 60%,#165440 100%)", border:"1px solid #1F6049", color:"#F5F5F7" },
+      body:(<>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start" }}>
+          <div><p style={{ ...lab,color:"#9FE3C6" }}>Cash</p><p style={{ margin:"4px 0 0",fontSize:16,fontWeight:600 }}>In hand</p></div>
+          {icon("M2 6h20v12H2zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM6 12h.01M18 12h.01", "#9FE3C6")}
+        </div>
+        <div><p style={{ margin:0,fontSize:11,color:"#9FE3C6" }}>Balance</p><p className={mny} style={{ ...big,color:"#6EE7B7" }}>{fmt(it.amount)}</p></div>
+        <p className={mny} style={{ margin:0,fontSize:11,color:"#9FE3C6" }}>{it.lastAtm ? `Last ATM withdrawal ${fmt(it.lastAtm.amount)} · ${formatDate(it.lastAtm.date)}` : "Move money from a bank with Transfer"}</p>
+      </>),
+    };
+    if (it.kind === "savings") return {
+      style:{ background:"linear-gradient(125deg,#EAD7B4 0%,#C9A66B 45%,#E6CFA2 70%,#B48D52 100%)", color:"#2A2112" },
+      body:(<>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start" }}>
+          <div><p style={{ ...lab,color:"#5A4520" }}>Savings &amp; investments</p><p style={{ margin:"4px 0 0",fontSize:16,fontWeight:600 }}>Set aside</p></div>
+          {icon("M3 21h18M5 21V10M19 21V10M9 21v-7M15 21v-7M2 10l10-6 10 6", "#5A4520")}
+        </div>
+        <div><p style={{ margin:0,fontSize:11,color:"#5A4520" }}>Total</p><p className={mny} style={big}>{fmt(it.amount)}</p></div>
+        <p style={{ margin:0,fontSize:11,fontWeight:500,color:"#4A3818",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>
+          {it.goals.length ? it.goals.map(g => `${g.name} ${g.target > 0 ? Math.min(100, Math.round(((Number(g.saved) || 0) / g.target) * 100)) : 0}%`).join(" · ") : "No goals yet — add one in My Pot"}
+        </p>
+      </>),
+    };
+    return {
+      style:{ background:"transparent", border:`1.5px dashed ${border}`, color:textMain, alignItems:"center", justifyContent:"center", gap:10 },
+      body:(<>
+        <span style={{ width:48,height:48,borderRadius:"50%",background:"rgba(127,127,127,0.12)",display:"flex",alignItems:"center",justifyContent:"center" }}>
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={accent} strokeWidth="2.2" strokeLinecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </span>
+        <span style={{ fontSize:14,fontWeight:600 }}>Add account or card</span>
+        <span style={{ fontSize:11,color:textMute }}>Bank account or credit card</span>
+      </>),
+    };
+  }
+
+  return (
+    <div style={{ marginBottom:12 }}>
+      <div ref={ref} className="acct-scroll" onScroll={onScroll} tabIndex={0} role="region"
+        aria-label="Your accounts and cards. Swipe, or use the arrow keys, to see the next one."
+        style={{ display:"flex",gap:12,overflowX:"auto",scrollSnapType:"x mandatory",scrollPaddingLeft:16,margin:"0 -16px",padding:"2px 16px 12px" }}>
+        {items.map(it => {
+          const f = face(it);
+          return (
+            <button key={it.key} onClick={() => onOpen(it)} aria-label={it.aria}
+              style={{ flex:"0 0 min(400px, calc(100% - 28px))",scrollSnapAlign:"start",height:196,borderRadius:22,padding:20,boxSizing:"border-box",
+                display:"flex",flexDirection:"column",justifyContent:"space-between",textAlign:"left",cursor:"pointer",border:"none",
+                boxShadow:it.kind === "add" ? "none" : "0 10px 24px rgba(0,0,0,0.35)",fontFamily:"inherit",...f.style,
+                // Retro: same faces, with the outlined, hard-shadow look
+                ...(retroInk ? { border:`2.5px ${it.kind === "add" ? "dashed" : "solid"} ${retroInk}`, boxShadow:it.kind === "add" ? "none" : `5px 5px 0 0 ${retroShadow || retroInk}` } : {}) }}>
+              {f.body}
+            </button>
+          );
+        })}
+      </div>
+      <div style={{ display:"flex",justifyContent:"center",alignItems:"center",gap:0,marginTop:-6 }}>
+        {items.map((it, i) => (
+          <button key={it.key} onClick={() => go(i)} aria-label={`Show card ${i + 1} of ${items.length}`} aria-current={i === idx ? "true" : undefined}
+            style={{ background:"none",border:"none",padding:"8px 3px",cursor:"pointer",display:"flex",alignItems:"center" }}>
+            <span style={{ display:"block",width:i === idx ? 18 : 6,height:6,borderRadius:3,background:i === idx ? (retroInk ? accent : textMain) : textMute,opacity:i === idx ? 1 : 0.45,transition:"width 0.2s" }}/>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── Recent card (Home, 2.0) ────────────────────────────────────────────────
+function RecentCard({ expenses, today, getCatAccent, sourceName, onSeeAll, onEdit, mny, cardStyle, textMain, textMute, border, retroLine, linkAccent }) {
+  const recent = useMemo(() => expenses
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => (b.e.date.localeCompare(a.e.date)) || (b.i - a.i))
+    .slice(0, 5)
+    .map(x => x.e), [expenses]);
+  const weekAgo = useMemo(() => { const d = new Date(today + "T00:00:00"); d.setDate(d.getDate() - 6); return ymd(d); }, [today]);
+  const weekTotal = useMemo(() => expenses.filter(e => e.date >= weekAgo && e.date <= today).reduce((s, e) => s + e.amount, 0), [expenses, weekAgo, today]);
+  const yesterday = useMemo(() => { const d = new Date(today + "T00:00:00"); d.setDate(d.getDate() - 1); return ymd(d); }, [today]);
+  const when = d => d === today ? "Today" : d === yesterday ? "Yesterday" : formatDate(d);
+  if (recent.length === 0) return null;
+  return (
+    <div style={{ ...cardStyle,padding:"4px 16px" }}>
+      <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 0 6px" }}>
+        <div style={{ display:"flex",alignItems:"baseline",gap:8 }}>
+          <p style={{ margin:0,fontSize:13,fontWeight:600,color:textMain }}>Recent</p>
+          <p className={mny} style={{ margin:0,fontSize:11,color:textMute }}>₹{weekTotal.toLocaleString("en-IN")} this week</p>
+        </div>
+        <button onClick={onSeeAll} style={{ display:"flex",alignItems:"center",gap:2,fontSize:12,color:retroLine ? textMain : textMute,fontWeight:retroLine ? 700 : 400,background:"none",border:"none",borderBottom:retroLine ? `2px solid ${linkAccent}` : "none",cursor:"pointer",minHeight:32,padding:0 }}>
+          See all<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
+      </div>
+      {recent.map((e, i) => {
+        const c = getCatAccent(e.category);
+        const glyph = CAT_GLYPHS[String(e.category).toLowerCase()];
+        const src = isCardSource(e.paySource);
+        return (
+          <div key={e.id}>
+            {i > 0 && (retroLine ? <div style={{ borderTop:`1.5px dashed ${textMute}` }}/> : <div style={{ height:1,background:border,marginLeft:54,opacity:0.7 }}/>)}
+            <button onClick={() => onEdit(e)} aria-label={`Edit ${e.note || e.category}, ₹${e.amount}`}
+              style={{ width:"100%",display:"flex",alignItems:"center",gap:12,padding:"9px 0",background:"none",border:"none",cursor:"pointer",textAlign:"left",color:textMain,fontFamily:"inherit" }}>
+              <span style={{ width:42,height:42,borderRadius:13,background:retroLine ? c : `${c}1F`,border:retroLine ? `2px solid ${retroLine}` : `1px solid ${c}3D`,boxSizing:"border-box",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,color:retroLine ? onAccent(c) : c,fontSize:14,fontWeight:700 }}>
+                {glyph
+                  ? <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={retroLine ? onAccent(c) : c} strokeWidth={retroLine ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><path d={glyph}/></svg>
+                  : String(e.category).slice(0, 1).toUpperCase()}
+              </span>
+              <span style={{ flex:1,minWidth:0 }}>
+                <span style={{ display:"block",fontSize:14,fontWeight:500,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{e.note || e.category}</span>
+                <span style={{ display:"flex",alignItems:"center",gap:6,marginTop:4,minWidth:0 }}>
+                  <span style={{ display:"flex",alignItems:"center",gap:4,fontSize:10,fontWeight:500,color:textMute,border:`1px solid ${border}`,borderRadius:99,padding:"2px 7px",whiteSpace:"nowrap",maxWidth:110,overflow:"hidden",textOverflow:"ellipsis" }}>
+                    <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink:0 }}>
+                      <path d={e.paySource === "cash" ? "M2 6h20v12H2zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" : src ? "M2 5h20v14H2zM2 10h20" : "M3 21h18M5 21V10M19 21V10M9 21v-7M15 21v-7M2 10l10-6 10 6"}/>
+                    </svg>
+                    {sourceName(e.paySource || "bank") || "Bank"}
+                  </span>
+                  <span style={{ fontSize:11,color:textMute,whiteSpace:"nowrap" }}>{when(e.date)}</span>
+                  {Number(e.refunded) > 0 && <span className={mny} style={{ fontSize:10,fontWeight:600,color:"#16a34a",background:"rgba(22,163,74,0.12)",borderRadius:99,padding:"2px 7px",whiteSpace:"nowrap" }}>↩ ₹{Number(e.refunded).toLocaleString("en-IN")}</span>}
+                </span>
+              </span>
+              <span style={{ textAlign:"right",flexShrink:0 }}>
+                <span className={mny} style={{ display:"block",fontSize:15,fontWeight:600,letterSpacing:"-0.01em" }}>−₹{e.amount.toLocaleString("en-IN")}</span>
+                <span style={{ display:"block",marginTop:3,fontSize:11,color:retroLine ? textMute : c }}>{e.category}</span>
+              </span>
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -2726,8 +3034,8 @@ function guessCategory(desc, categories, history) {
 function StatementImport({ categories, expenses, banks, cards, onImport, onClose, dark, cardBg, border, textMain, textMute, subbg, inputBg, inputBorder, accent, isRetro }) {
   const ink = dark ? RETRO_THEME_DARK.border : RETRO_THEME.border;
   const inputStyle = { background:inputBg,border:isRetro?`2.5px solid ${inputBorder}`:`1px solid ${inputBorder}`,color:textMain,borderRadius:isRetro?0:10,padding:"8px 10px",fontSize:13,outline:"none",width:"100%",boxSizing:"border-box" };
-  const btnPrimary = { background:accent,color:isRetro?ink:"#fff",border:isRetro?`2.5px solid ${ink}`:"none",borderRadius:isRetro?0:12,padding:"10px 16px",fontSize:14,fontWeight:700,cursor:"pointer" };
-  const btnSecondary = { background:isRetro?cardBg:(dark?"#374151":"#f3f4f6"),color:textMain,border:isRetro?`2px solid ${ink}`:"none",borderRadius:isRetro?0:10,padding:"6px 10px",fontSize:12,fontWeight:600,cursor:"pointer" };
+  const btnPrimary = { background:accent,color:isRetro?(dark?onAccent(accent):ink):onAccent(accent),border:isRetro?`2.5px solid ${ink}`:"none",borderRadius:isRetro?0:12,padding:"10px 16px",fontSize:14,fontWeight:700,cursor:"pointer" };
+  const btnSecondary = { background:isRetro?cardBg:(dark?tn("#374151"):"#f3f4f6"),color:textMain,border:isRetro?`2px solid ${ink}`:"none",borderRadius:isRetro?0:10,padding:"6px 10px",fontSize:12,fontWeight:600,cursor:"pointer" };
 
   const defaultSrc = (() => { const d = banks.find(b => b.isDefault) || banks[0]; return d ? `bank:${d.id}` : "cash"; })();
   const [rows, setRows] = useState(null);
@@ -2935,8 +3243,8 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
   const safeAccent = accent || "#4f46e5";
   const ink = dark ? RETRO_THEME_DARK.border : RETRO_THEME.border;
   const inputStyle = { background:inputBg,border:isRetro?`2.5px solid ${inputBorder}`:`1px solid ${inputBorder}`,color:textMain,borderRadius:isRetro?0:12,padding:"8px 12px",fontSize:14,outline:"none",width:"100%",boxSizing:"border-box" };
-  const btnPrimary = { background:safeAccent,color:isRetro?ink:"#fff",border:isRetro?`2.5px solid ${ink}`:"none",borderRadius:isRetro?0:12,padding:"10px 16px",fontSize:14,fontWeight:isRetro?800:600,cursor:"pointer" };
-  const btnSecondary = { background:isRetro?cardBg:(dark?"#374151":"#f3f4f6"),color:isRetro?textMain:(dark?"#d1d5db":"#374151"),border:isRetro?`2px solid ${ink}`:"none",borderRadius:isRetro?0:12,padding:"8px 12px",fontSize:13,fontWeight:isRetro?700:500,cursor:"pointer" };
+  const btnPrimary = { background:safeAccent,color:isRetro?(dark?onAccent(safeAccent):ink):onAccent(safeAccent),border:isRetro?`2.5px solid ${ink}`:"none",borderRadius:isRetro?0:12,padding:"10px 16px",fontSize:14,fontWeight:isRetro?800:600,cursor:"pointer" };
+  const btnSecondary = { background:isRetro?cardBg:(dark?tn("#374151"):"#f3f4f6"),color:isRetro?textMain:(dark?"#d1d5db":tn("#374151")),border:isRetro?`2px solid ${ink}`:"none",borderRadius:isRetro?0:12,padding:"8px 12px",fontSize:13,fontWeight:isRetro?700:500,cursor:"pointer" };
   const btnIcon = { background:"none",border:"none",cursor:"pointer",color:textMute,padding:0,width:32,height:32,minWidth:32,minHeight:32,borderRadius:8,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 };
 
   const [showForm, setShowForm] = useState(false);
@@ -3104,7 +3412,7 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
               </div>
 
               <div style={{ marginBottom:8 }}>
-                <div style={{ height:6,borderRadius:isRetro?0:99,background:dark?"#1f2937":"#f3f4f6",overflow:"hidden",border:isRetro?`2px solid ${ink}`:"none" }}>
+                <div style={{ height:6,borderRadius:isRetro?0:99,background:dark?tn("#1f2937"):"#f3f4f6",overflow:"hidden",border:isRetro?`2px solid ${ink}`:"none" }}>
                   <div style={{ height:"100%",borderRadius:isRetro?0:99,width:`${util}%`,background:utilColor,transition:"width 0.5s" }}/>
                 </div>
                 <div className={mny} style={{ display:"flex",justifyContent:"space-between",fontSize:11,color:textMute,marginTop:4,gap:8,flexWrap:"wrap" }}>
@@ -3129,7 +3437,7 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
 
               <div style={{ display:"flex",gap:6,flexWrap:"wrap",alignItems:"center" }}>
                 {out > 0 && (
-                  <button onClick={() => openPay(card.id)} style={{ ...btnPrimary,fontSize:12,padding:"6px 14px",background:isPaying?(dark?"#374151":"#6b7280"):"#16a34a",color:isRetro?ink:"#fff" }}>
+                  <button onClick={() => openPay(card.id)} style={{ ...btnPrimary,fontSize:12,padding:"6px 14px",background:isPaying?(dark?tn("#374151"):"#6b7280"):"#16a34a",color:isRetro?ink:"#fff" }}>
                     {isPaying ? "Close" : "Pay bill"}
                   </button>
                 )}
@@ -3151,7 +3459,7 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
                     return (
                       <button key={src.id} onClick={() => setPaySrc(src.id)}
                         style={{ padding:"6px 10px",borderRadius:isRetro?0:99,fontSize:12,fontWeight:active?700:500,cursor:"pointer",
-                          background:active?safeAccent:cardBg,color:active?(isRetro?ink:"#fff"):textMute,
+                          background:active?safeAccent:cardBg,color:active?(isRetro?ink:onAccent(safeAccent)):textMute,
                           border:isRetro?`2px solid ${ink}`:`1px solid ${active?safeAccent:border}` }}>
                         {src.label}<span className={mny} style={{ opacity:0.75,marginLeft:5 }}>₹{src.balance.toLocaleString("en-IN")}</span>
                       </button>
@@ -3231,8 +3539,8 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
   const { border: cardBorder, shadow: cardShadow, radius: R_card } = cardChrome(isRetro, border);
   const safeAccent = accent || "#4f46e5";
   const inputStyle = { background:inputBg,border:isRetro?`2.5px solid ${inputBorder}`:`1px solid ${inputBorder}`,color:textMain,borderRadius:isRetro?0:12,padding:"8px 12px",fontSize:14,outline:"none",width:"100%",boxSizing:"border-box" };
-  const btnPrimary = { background:safeAccent,color:isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):"#fff",border:isRetro?`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none",borderRadius:isRetro?0:12,padding:"10px 16px",fontSize:14,fontWeight:isRetro?800:600,cursor:"pointer" };
-  const btnSecondary = { background:isRetro?cardBg:(dark?"#374151":"#f3f4f6"),color:isRetro?(dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain):(dark?"#d1d5db":"#374151"),border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none",borderRadius:isRetro?0:12,padding:"8px 12px",fontSize:13,fontWeight:isRetro?700:500,cursor:"pointer" };
+  const btnPrimary = { background:safeAccent,color:isRetro?(dark?onAccent(safeAccent):RETRO_THEME.border):onAccent(safeAccent),border:isRetro?`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none",borderRadius:isRetro?0:12,padding:"10px 16px",fontSize:14,fontWeight:isRetro?800:600,cursor:"pointer" };
+  const btnSecondary = { background:isRetro?cardBg:(dark?tn("#374151"):"#f3f4f6"),color:isRetro?(dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain):(dark?"#d1d5db":tn("#374151")),border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none",borderRadius:isRetro?0:12,padding:"8px 12px",fontSize:13,fontWeight:isRetro?700:500,cursor:"pointer" };
 
   const cash = Number(usableCash) || 0;
   const sources = [
@@ -3303,7 +3611,7 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
               </div>
             </div>
 
-            <div style={{ width:"100%",height:8,borderRadius:isRetro?0:99,background:isRetro?cardBg:(dark?"#1f2937":"#f3f4f6"),overflow:"hidden",marginBottom:6,border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none" }}>
+            <div style={{ width:"100%",height:8,borderRadius:isRetro?0:99,background:isRetro?cardBg:(dark?tn("#1f2937"):"#f3f4f6"),overflow:"hidden",marginBottom:6,border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none" }}>
               <div style={{ height:"100%",borderRadius:isRetro?0:99,width:`${pct}%`,background:reached?"linear-gradient(to right,#059669,#34d399)":safeAccent,transition:"width 0.6s ease" }}/>
             </div>
             <div style={{ display:"flex",justifyContent:"space-between",gap:8,fontSize:11,color:textMute,flexWrap:"wrap" }}>
@@ -3349,7 +3657,7 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
                       <button key={src.id} onClick={() => setGoalFundSource(src.id)}
                         style={{ padding:"6px 10px",borderRadius:isRetro?0:99,fontSize:12,fontWeight:active?700:500,cursor:"pointer",
                           background:active?safeAccent:(isRetro?cardBg:subbg),
-                          color:active?(isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):"#fff"):textMute,
+                          color:active?(isRetro?(dark?onAccent(safeAccent):RETRO_THEME.border):onAccent(safeAccent)):textMute,
                           border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`1px solid ${active?safeAccent:border}` }}>
                         {src.label}
                         {adding && <span className={mny} style={{ opacity:0.75,marginLeft:5 }}>₹{src.balance.toLocaleString("en-IN")}</span>}
@@ -3408,7 +3716,7 @@ export default function App() {
     if (document.getElementById("myspendr-fonts")) return;
     const l = document.createElement("link");
     l.id = "myspendr-fonts"; l.rel = "stylesheet";
-    l.href = "https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@500&family=Racing+Sans+One&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap";
+    l.href = "https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Sora:wght@300;400;500;600;700&family=DM+Mono:wght@500&family=Racing+Sans+One&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap";
     document.head.appendChild(l);
   }, []);
 
@@ -3443,10 +3751,32 @@ export default function App() {
   }, []);
 
   // ── Theme / accent ────────────────────────────────────────────────────────
-  const [dark, setDark] = useState(() => storageGet(KEYS.THEME, "light") === "dark");
-  const [themeStyle, setThemeStyle] = useState(() => storageGet(KEYS.THEME_STYLE, "classic")); // "classic" | "retro"
+  // 2.0 "Black Card" is the default style. The first time 2.0 opens, anyone
+  // on 1.0 Classic is moved to it (in dark, its home look) once; Retro users
+  // keep Retro. After that the choice in Settings → App style is respected.
+  const [dark, setDark] = useState(() => {
+    if (!storageGet(KEYS.THEME2_SEEN, false) && storageGet(KEYS.THEME_STYLE, "classic") !== "retro") return true;
+    return storageGet(KEYS.THEME, "light") === "dark";
+  });
+  const [themeStyle, setThemeStyle] = useState(() => {
+    const s = storageGet(KEYS.THEME_STYLE, null);
+    if (s === "retro") return "retro";
+    if (s === "classic" && storageGet(KEYS.THEME2_SEEN, false)) return "classic";
+    return "luxe";
+  }); // "luxe" (2.0) | "classic" (1.0) | "retro"
+  useEffect(() => { storageSet(KEYS.THEME2_SEEN, true); }, []);
   const isRetro = themeStyle === "retro";
-  const accent = isRetro ? (dark?RETRO_THEME_DARK.orange:RETRO_THEME.orange) : (dark ? ACCENT_CLASSIC.dark : ACCENT_CLASSIC.light);
+  const isLuxe = themeStyle === "luxe";
+  const homeV2 = isLuxe || isRetro;   // Retro shares the 2.0 Home layout
+  const LX = dark ? LUXE.dark : LUXE.light;
+  THEME_RUNTIME.luxe = isLuxe;
+  // In 2.0 the accent follows your net worth tier (bronze / silver / gold).
+  const [accentTier, setAccentTier] = useState(() => { const t = asObject(storageGet(KEYS.TIER, {})).tier; return TIER_ORDER.includes(t) ? t : "silver"; });
+  const accent = isRetro ? (dark?TIERS[accentTier].accentDark:RETRO_THEME.orange) : isLuxe ? (dark ? TIERS[accentTier].accentDark : TIERS[accentTier].accentLight) : (dark ? ACCENT_CLASSIC.dark : ACCENT_CLASSIC.light);
+  // The bottom bar (active tab and Add button) wears your tier colour in every style.
+  const retroLine = dark ? RETRO_THEME_DARK.border : RETRO_THEME.border;
+  const navAccent = isLuxe ? accent : (dark ? TIERS[accentTier].accentDark : TIERS[accentTier].accentLight);
+  RETRO_RUNTIME.ink = dark ? TIERS[accentTier].accentDark : "#0E1C54";
 
   useEffect(() => { storageSetDebounced(KEYS.THEME, dark?"dark":"light"); }, [dark]);
   useEffect(() => { storageSet(KEYS.THEME_STYLE, themeStyle); }, [themeStyle]);
@@ -3910,6 +4240,7 @@ export default function App() {
       return { ...p, usableCash: round2(cash), incomes };
     });
     if (bud > 0) setBudget(bud);
+    tierQuietRef.current = true;
     setOnboardDone(true);
     showToast("All set! Add your first expense with the + button.");
   }
@@ -4138,6 +4469,31 @@ export default function App() {
       return n;
     });
   }, [netWorthTotal, today]);
+
+  // ── Net worth tier ────────────────────────────────────────────────────────
+  // `event` is the latest move between tiers, shown on Home until dismissed.
+  const [tierState, setTierState] = useState(() => {
+    const t = asObject(storageGet(KEYS.TIER, {}));
+    const ok = x => TIER_ORDER.includes(x);
+    const ev = t.event && ok(t.event.from) && ok(t.event.to) && (t.event.type === "up" || t.event.type === "down") ? t.event : null;
+    return { tier: ok(t.tier) ? t.tier : null, event: ev };
+  });
+  useEffect(() => { storageSet(KEYS.TIER, tierState); }, [tierState]);
+  // Set by first-run setup so entering your opening balances doesn't trigger
+  // a "you moved up a tier" card.
+  const tierQuietRef = useRef(false);
+  useEffect(() => {
+    setTierState(s => {
+      const next = nextTier(s.tier, netWorthTotal);
+      if (!s.tier || tierQuietRef.current) { tierQuietRef.current = false; return next === s.tier ? s : { ...s, tier: next }; }  // first run: no announcement
+      if (next === s.tier) return s;
+      const up = TIER_ORDER.indexOf(next) > TIER_ORDER.indexOf(s.tier);
+      return { tier: next, event: { type: up ? "up" : "down", from: s.tier, to: next, at: Date.now(), nw: Math.round(netWorthTotal) } };
+    });
+  }, [netWorthTotal]);
+  const tier = tierState.tier || tierFor(netWorthTotal);
+  useEffect(() => { if (tier !== accentTier) setAccentTier(tier); }, [tier, accentTier]);
+  function dismissTierEvent() { setTierState(s => ({ ...s, event: null })); }
 
   const extrasThisMonth = useMemo(() =>
     (pot.extras||[]).filter(e => isInCurrentMonth(e.date)).reduce((s,e) => s+e.amount, 0),
@@ -5126,30 +5482,30 @@ export default function App() {
   function saveName() { const n = nameInput.trim(); if (!n) return; setUserName(n); setEditingName(false); setNameInput(""); showToast("Name saved!"); }
 
   // ── Theme ─────────────────────────────────────────────────────────────────
-  const bg       = isRetro ? (dark?RETRO_THEME_DARK.bg:RETRO_THEME.bg)       : dark ? "#030712" : "#f8fafc";
-  const cardBg   = isRetro ? (dark?RETRO_THEME_DARK.cardBg:RETRO_THEME.cardBg)   : dark ? "#111827" : "#ffffff";
-  const border   = isRetro ? (dark?RETRO_THEME_DARK.border:RETRO_THEME.border)   : dark ? "#1f2937" : "#f1f5f9";
-  const textMain = isRetro ? (dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain) : dark ? "#f9fafb" : "#111827";
-  const textMute = isRetro ? (dark?RETRO_THEME_DARK.textMute:RETRO_THEME.textMute) : dark ? "#6b7280" : "#6b7280";
-  const inputBg  = isRetro ? (dark?RETRO_THEME_DARK.inputBg:RETRO_THEME.inputBg)  : dark ? "#1f2937" : "#ffffff";
-  const inputBorder = isRetro ? (dark?RETRO_THEME_DARK.inputBorder:RETRO_THEME.inputBorder) : dark ? "#374151" : "#e5e7eb";
-  const subbg    = isRetro ? (dark?RETRO_THEME_DARK.subbg:RETRO_THEME.subbg)    : dark ? "#1f2937" : "#f8fafc";
-  const R = isRetro ? { card:0, input:0, btn:0 } : { card:16, input:12, btn:12 }; // true sharp rectangles in Retro theme
+  const bg       = isRetro ? (dark?RETRO_THEME_DARK.bg:RETRO_THEME.bg)       : isLuxe ? LX.bg       : dark ? tn("#030712") : "#f8fafc";
+  const cardBg   = isRetro ? (dark?RETRO_THEME_DARK.cardBg:RETRO_THEME.cardBg)   : isLuxe ? LX.cardBg   : dark ? tn("#111827") : "#ffffff";
+  const border   = isRetro ? (dark?RETRO_THEME_DARK.border:RETRO_THEME.border)   : isLuxe ? LX.border   : dark ? tn("#1f2937") : "#f1f5f9";
+  const textMain = isRetro ? (dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain) : isLuxe ? LX.textMain : dark ? "#f9fafb" : tn("#111827");
+  const textMute = isRetro ? (dark?RETRO_THEME_DARK.textMute:RETRO_THEME.textMute) : isLuxe ? LX.textMute : dark ? "#6b7280" : "#6b7280";
+  const inputBg  = isRetro ? (dark?RETRO_THEME_DARK.inputBg:RETRO_THEME.inputBg)  : isLuxe ? LX.inputBg  : dark ? tn("#1f2937") : "#ffffff";
+  const inputBorder = isRetro ? (dark?RETRO_THEME_DARK.inputBorder:RETRO_THEME.inputBorder) : isLuxe ? LX.inputBorder : dark ? tn("#374151") : "#e5e7eb";
+  const subbg    = isRetro ? (dark?RETRO_THEME_DARK.subbg:RETRO_THEME.subbg)    : isLuxe ? LX.subbg    : dark ? tn("#1f2937") : "#f8fafc";
+  const R = isRetro ? { card:0, input:0, btn:0 } : isLuxe ? { card:20, input:12, btn:14 } : { card:16, input:12, btn:12 }; // true sharp rectangles in Retro theme
 
   // Retro cards are a single visual language: thick ink outline + hard offset
   // shadow, no rounding. Every card in the app now shares these three tokens
   // instead of hand-rolling `1px solid ${border}` at each call site.
   const cardBorderW = isRetro ? "2.5px" : "1px";
   const cardBorder  = `${cardBorderW} solid ${border}`;
-  const cardShadow  = isRetro ? "4px 4px 0px 0px rgba(14,28,84,1)" : "none";
+  const cardShadow  = isRetro ? rShadow(4) : "none";
   // Same treatment with a caller-supplied border colour (used by the accent-
   // tinted cards, which previously hardcoded their own 1px border).
   const tintBorder  = (c) => `${cardBorderW} solid ${c}`;
   const cardStyle  = { background:cardBg, border:cardBorder, borderRadius:R.card, padding:16, marginBottom:12, boxShadow:cardShadow };
   const inputStyle = { background:inputBg, border:isRetro?`2.5px solid ${inputBorder}`:`1px solid ${inputBorder}`, color:textMain, borderRadius:R.input, padding:"10px 12px", fontSize:15, outline:"none", width:"100%", boxSizing:"border-box" };
-  const btnPrimary   = { background:accent, color:isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):"#fff", border:isRetro?`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none", borderRadius:R.btn, padding:"10px 16px", fontSize:14, fontWeight:800, cursor:"pointer" };
-  const btnSecondary = { background:isRetro?cardBg:(dark?"#374151":"#f3f4f6"), color:isRetro?(dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain):(dark?"#d1d5db":"#374151"), border:isRetro?`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none", borderRadius:R.btn, padding:"8px 12px", fontSize:13, fontWeight:isRetro?700:500, cursor:"pointer" };
-  const btnGreen  = { background:isRetro?"#e1f7ea":(dark?"#064e3b":"#d1fae5"), color:isRetro?"#0f7a4a":(dark?"#34d399":"#065f46"), border:isRetro?"2.5px solid #0f7a4a":"none", borderRadius:R.btn, padding:"6px 12px", fontSize:12, fontWeight:700, cursor:"pointer", display:"flex", alignItems:"center", gap:4 };
+  const btnPrimary   = { background:accent, color:isRetro?(dark?onAccent(accent):RETRO_THEME.border):onAccent(accent), border:isRetro?`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none", borderRadius:R.btn, padding:"10px 16px", fontSize:14, fontWeight:800, cursor:"pointer" };
+  const btnSecondary = { background:isRetro?cardBg:isLuxe?subbg:(dark?tn("#374151"):"#f3f4f6"), color:isRetro?(dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain):isLuxe?textMain:(dark?"#d1d5db":tn("#374151")), border:isRetro?`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:isLuxe?`1px solid ${border}`:"none", borderRadius:R.btn, padding:"8px 12px", fontSize:13, fontWeight:isRetro?700:500, cursor:"pointer" };
+  const btnGreen  = { background:isRetro?"#e1f7ea":isLuxe?(dark?"rgba(110,231,183,0.12)":"#E3F3EC"):(dark?"#064e3b":"#d1fae5"), color:isRetro?"#0f7a4a":isLuxe?(dark?"#6EE7B7":"#0B7A55"):(dark?"#34d399":"#065f46"), border:isRetro?"2.5px solid #0f7a4a":"none", borderRadius:R.btn, padding:"6px 12px", fontSize:12, fontWeight:700, cursor:"pointer", display:"flex", alignItems:"center", gap:4 };
   // FIX (mobile icon fit): 4px padding around a 14px icon gave a ~22px tap
   // target, well under the ~32-36px minimum for reliable mobile tapping. Now a
   // fixed 32x32 flex-centered hit area so Edit/Trash icons sit dead-center.
@@ -5170,6 +5526,37 @@ export default function App() {
   const needsOnboarding = !onboardDone && expenses.length === 0 && totalBankBalance === 0 && !(pot.incomes || []).some(i => Number(i.amount) > 0);
   const backupDue = expenses.length >= 10 && Date.now() > (Number(backupMeta.snoozeUntil) || 0) &&
     (!backupMeta.lastBackup || Date.now() - Number(backupMeta.lastBackup) > 30 * 86400000);
+
+  // ── 2.0 home data ─────────────────────────────────────────────────────────
+  // Spend split by category for the segmented bar (top 4 + "Other").
+  const luxeSpend = useMemo(() => {
+    const by = {};
+    expenses.forEach(e => { if (isInCurrentMonth(e.date) && !excludedCats.includes(e.category)) by[e.category] = (by[e.category] || 0) + e.amount; });
+    const sorted = Object.entries(by).sort((a, b) => b[1] - a[1]);
+    const segs = sorted.slice(0, 4).map(([name, v]) => ({ name, v }));
+    const rest = sorted.slice(4).reduce((s, [, v]) => s + v, 0);
+    if (rest > 0) segs.push({ name: "Other", v: rest, other: true });
+    return segs;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expenses, excludedCats, today]);
+  const prevMonthKey = (() => { const d = new Date(today + "T00:00:00"); return ym(new Date(d.getFullYear(), d.getMonth() - 1, 1)); })();
+  const stackItems = [
+    { key:"nw", kind:"networth", tier, amount:netWorthTotal, usable:usableTotal, name:userName || "",
+      change: nwHistory[prevMonthKey] != null ? Math.round(netWorthTotal - nwHistory[prevMonthKey]) : null, aria:"Net worth. Open details." },
+    ...banks.map((b, i) => ({ key:`b-${b.id}`, kind:"bank", finish:i, id:b.id, title:b.name, amount:Number(b.balance) || 0, isDefault:!!b.isDefault, aria:`${b.name}, bank account. Open accounts.` })),
+    ...cards.map(c => ({ key:`c-${c.id}`, kind:"credit", id:c.id, title:c.name, amount:Number(c.outstanding) || 0, limit:Number(c.limit) || 0, due:getCardNextDueDate(c, today), aria:`${c.name}, credit card. Open card.` })),
+    { key:"cash", kind:"cash", amount:Number(pot.usableCash) || 0, lastAtm: activity.find(a => a.kind === "transfer" && a.to === "cash") || null, aria:"Cash in hand. Open accounts." },
+    { key:"sav", kind:"savings", amount:(Number(pot.savings) || 0) + (Number(pot.investments) || 0), goals: goals.slice(0, 2), aria:"Savings and investments. Open goals." },
+    { key:"add", kind:"add", aria:"Add a bank account or credit card" },
+  ];
+  function openStackItem(it) {
+    haptic(6);
+    if (it.kind === "credit") { if (it.amount > 0) setFocusCardId(it.id); setBillsSubTab("cards"); setTab("bills"); return; }
+    if (it.kind === "networth") { setPotSection("networth"); setTab("pot"); return; }
+    if (it.kind === "savings") { setPotSection("goals"); setTab("pot"); return; }
+    if (it.kind === "add") { setPotSection("usable"); setTab("pot"); showToast("Add a bank under Manage Banks, or a credit card in Bills → Cards"); return; }
+    setPotSection("usable"); setTab("pot");
+  }
 
   // One Add/Edit Expense form shared by the normal, Simple and Travel views.
   // It used to be copy-pasted three times and the copies had drifted apart
@@ -5255,6 +5642,7 @@ export default function App() {
   // ── Inject CSS custom property for accent ─────────────────────────────────
   useEffect(() => {
     document.documentElement.style.setProperty("--accent", accent);
+    document.documentElement.style.setProperty("--on-accent", onAccent(accent));
   }, [accent]);
 
   // ── LOCK SCREEN ───────────────────────────────────────────────────────────
@@ -5269,7 +5657,7 @@ export default function App() {
     const catAccent = getCatAccent(drillCat);
     return (
       <ErrorBoundary dark={dark}>
-        <div className={isRetro?"retro-sharp":undefined} style={{ minHeight:"100vh", background:bg, color:textMain, fontFamily:"'DM Sans',sans-serif" }}>
+        <div className={isRetro?"retro-sharp":isLuxe?"luxe":undefined} style={{ minHeight:"100vh", background:bg, color:textMain, fontFamily:isLuxe?"'Sora','DM Sans',sans-serif":"'DM Sans',sans-serif" }}>
           <style>{`@keyframes tabFade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}.tabContent{animation:tabFade 0.15s ease}.mny-mask{filter:blur(7px);user-select:none;}${isRetro ? `.retro-sharp, .retro-sharp *, .retro-sharp *::before, .retro-sharp *::after { border-radius:0 !important; } .retro-sharp { font-family:'Space Grotesk','DM Sans',sans-serif !important; } .retro-sharp [style*="monospace"] { font-family:'Space Mono',monospace !important; }` : ``}`}</style>
           <div style={{ maxWidth:640, margin:"0 auto", padding:"24px 16px" }} className="tabContent">
             <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:20 }}>
@@ -5316,7 +5704,7 @@ export default function App() {
   // ═══════════════════════════════════════════════════════════════════════════
   return (
     <ErrorBoundary dark={dark}>
-      <div className={isRetro?"retro-sharp":undefined} style={{ minHeight:"100vh", background:bg, color:textMain, fontFamily:"'DM Sans',sans-serif", transition:"background 0.3s" }}>
+      <div className={isRetro?"retro-sharp":isLuxe?"luxe":undefined} style={{ minHeight:"100vh", background:bg, color:textMain, fontFamily:isLuxe?"'Sora','DM Sans',sans-serif":"'DM Sans',sans-serif", transition:"background 0.3s" }}>
         <style>{`
           @keyframes tabFade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
           @keyframes shake{0%,100%{transform:translateX(0)}20%,60%{transform:translateX(-6px)}40%,80%{transform:translateX(6px)}}
@@ -5328,6 +5716,8 @@ export default function App() {
           input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{opacity:1}
           input[type=number]{-moz-appearance:textfield}
           .mny-mask{filter:blur(7px);user-select:none;transition:filter 0.15s ease;}
+          .acct-scroll{scrollbar-width:none}.acct-scroll::-webkit-scrollbar{display:none}
+          .luxe [style*="DM Mono"]{font-family:'Sora','DM Sans',sans-serif !important;font-variant-numeric:tabular-nums;letter-spacing:-0.02em}
           ${isRetro ? `.retro-sharp { font-family:'Space Grotesk','DM Sans',sans-serif !important; }` : ``}
           ${isRetro ? `.retro-sharp [style*="monospace"]{ font-family:'Space Mono',monospace !important; }` : ``}
           ${isRetro ? `.retro-display{ font-family:'Racing Sans One',cursive !important; }` : ``}
@@ -5336,7 +5726,7 @@ export default function App() {
 
         <Toast msg={toast}/>
         {pendingDelete && (
-          <div style={{ position:"fixed",bottom:"calc(env(safe-area-inset-bottom,0px) + 84px)",left:"50%",transform:"translateX(-50%)",zIndex:998,background:dark?"#1f2937":"#111827",color:"#fff",padding:"10px 10px 10px 16px",borderRadius:12,fontSize:13,fontWeight:500,boxShadow:"0 4px 20px rgba(0,0,0,0.25)",display:"flex",alignItems:"center",gap:10,whiteSpace:"nowrap" }}>
+          <div style={{ position:"fixed",bottom:"calc(env(safe-area-inset-bottom,0px) + 84px)",left:"50%",transform:"translateX(-50%)",zIndex:998,background:dark?tn("#1f2937"):tn("#111827"),color:"#fff",padding:"10px 10px 10px 16px",borderRadius:12,fontSize:13,fontWeight:500,boxShadow:"0 4px 20px rgba(0,0,0,0.25)",display:"flex",alignItems:"center",gap:10,whiteSpace:"nowrap" }}>
             <span>{pendingDelete.items.length === 1
               ? `Deleted ₹${pendingDelete.items[0].amount.toLocaleString("en-IN")} · ${pendingDelete.items[0].category}`
               : `Deleted ${pendingDelete.items.length} expenses`}</span>
@@ -5352,16 +5742,16 @@ export default function App() {
           {/* ── HEADER ── */}
           <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16, flexWrap:"wrap", gap:8 }}>
             <div style={{ display:"flex", alignItems:"center", gap:10, minWidth:0, flex:"1 1 160px" }}>
-              <button onClick={() => { haptic(8); setShowSettings(true); }}
-                style={{ width:40,height:40,borderRadius:isRetro?0:"50%",background:avatarColor(userName,isRetro),border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,boxShadow:isRetro?"none":"0 2px 8px rgba(0,0,0,0.15)" }}>
+              <button onClick={() => { haptic(8); setShowSettings(true); }} aria-label="Profile and settings" title="Profile and settings"
+                style={{ width:40,height:40,borderRadius:isRetro?0:isLuxe?14:"50%",background:isLuxe?subbg:avatarColor(userName,isRetro),border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:isLuxe?`1px solid ${border}`:"none",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,boxShadow:isRetro?"none":"0 2px 8px rgba(0,0,0,0.15)" }}>
                 {avatarId && avatarId !== "initials"
                   ? <span style={{ fontSize:22,lineHeight:1 }}>{avatarId}</span>
-                  : <span style={{ fontSize:15,fontWeight:800,color:isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):"#fff",letterSpacing:"-0.5px" }}>{getInitials(userName)}</span>
+                  : <span style={{ fontSize:15,fontWeight:isLuxe?600:800,color:isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):isLuxe?textMain:"#fff",letterSpacing:"-0.5px" }}>{getInitials(userName)}</span>
                 }
               </button>
-              <div style={{ minWidth:0, flex:"1 1 auto" }}>
-                <h1 className={isRetro?"retro-display":undefined} style={{ margin:0,fontSize:isRetro?"clamp(16px, 5vw, 21px)":"clamp(15px, 4vw, 18px)",fontWeight:700,letterSpacing:"-0.3px",color:textMain,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{tab==="home"?getGreeting(userName):"mySpendr"}</h1>
-                <p style={{ margin:0,fontSize:11,color:travelMode.active?"#f97316":textMute,marginTop:1,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{travelMode.active?`✈️ Travel mode · ${activeTripLabel}`:simpleMode?"Simple mode · tap avatar for settings":tab==="home"?(userName?"":"Tap avatar to set your name"):"Track. Save. Streak."}</p>
+              <div style={{ minWidth:0, flex:"1 1 auto", display:"flex", flexDirection:homeV2&&tab==="home"?"column-reverse":"column" }}>
+                <h1 className={isRetro?"retro-display":undefined} style={{ margin:0,fontSize:isRetro?"clamp(16px, 5vw, 21px)":"clamp(15px, 4vw, 18px)",fontWeight:700,letterSpacing:"-0.3px",color:textMain,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{tab==="home"?(homeV2?(userName?userName.trim().split(" ")[0]:<>mySpendr<span style={{ color:accent }}>.</span></>):getGreeting(userName)):isLuxe?<>mySpendr<span style={{ color:accent }}>.</span></>:"mySpendr"}</h1>
+                <p style={{ margin:0,fontSize:11,color:travelMode.active?"#f97316":textMute,marginTop:1,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{travelMode.active?`✈️ Travel mode · ${activeTripLabel}`:simpleMode?"Simple mode · tap avatar for settings":tab==="home"?(homeV2?(userName?getDayPart():`${getDayPart()} · tap the avatar to add your name`):(userName?"":"Tap avatar to set your name")):"Track. Save. Streak."}</p>
               </div>
             </div>
             <div style={{ display:"flex", gap:6, alignItems:"center", flexShrink:0 }}>
@@ -5636,6 +6026,69 @@ export default function App() {
                 </div>
               )}
 
+              {/* Tier change: congratulations on the way up, a quiet heads-up on the way down */}
+              {tierState.event && tierState.event.type === "up" && (() => {
+                const to = TIERS[tierState.event.to]; const nextT = TIER_ORDER[TIER_ORDER.indexOf(tierState.event.to) + 1];
+                return (
+                  <div role="status" style={{ ...cardStyle, background:to.card, color:to.ink, border:"none", boxShadow:"0 10px 24px rgba(0,0,0,0.25)" }}>
+                    <div style={{ display:"flex",alignItems:"flex-start",gap:12 }}>
+                      <TierMedal tier={tierState.event.to}/>
+                      <div style={{ flex:1,minWidth:0 }}>
+                        <p style={{ margin:0,fontSize:11,fontWeight:700,letterSpacing:"0.2em",textTransform:"uppercase",color:to.sub }}>Congratulations</p>
+                        <p style={{ margin:"3px 0 0",fontSize:18,fontWeight:700,letterSpacing:"-0.01em" }}>You've reached {to.name}</p>
+                        <p className={mny} style={{ margin:"4px 0 0",fontSize:12,lineHeight:1.5,color:to.sub }}>
+                          Your net worth crossed {lakhs(tierLine(tierState.event.to))}, up from {TIERS[tierState.event.from].name}.{nextT ? ` Next stop: ${TIERS[nextT].name} at ${lakhs(tierLine(nextT))}.` : " That's the top tier — well done."}
+                        </p>
+                      </div>
+                      <button onClick={() => { haptic(6); dismissTierEvent(); }} aria-label="Dismiss" title="Dismiss"
+                        style={{ background:"rgba(0,0,0,0.08)",border:"none",borderRadius:10,width:32,height:32,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:to.ink,flexShrink:0 }}><XIcon/></button>
+                    </div>
+                  </div>
+                );
+              })()}
+              {tierState.event && tierState.event.type === "down" && (() => {
+                const from = TIERS[tierState.event.from], to = TIERS[tierState.event.to];
+                return (
+                  <div role="status" style={{ ...cardStyle, display:"flex",alignItems:"flex-start",gap:12 }}>
+                    <span aria-hidden="true" style={{ width:36,height:36,borderRadius:12,background:dark?"rgba(245,158,11,0.12)":"#FEF3C7",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={dark?"#FBBF24":"#B45309"} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+                    </span>
+                    <div style={{ flex:1,minWidth:0 }}>
+                      <p style={{ margin:0,fontSize:13,fontWeight:600,color:textMain }}>You've moved from {from.name} to {to.name}</p>
+                      <p className={mny} style={{ margin:"3px 0 0",fontSize:12,lineHeight:1.5,color:textMute }}>
+                        Your net worth is now ₹{Math.round(netWorthTotal).toLocaleString("en-IN")}, under {lakhs(tierLine(tierState.event.from))}. Get back above it and {from.name} returns.
+                      </p>
+                      <div style={{ display:"flex",gap:8,marginTop:8 }}>
+                        <button onClick={() => { haptic(6); setPotSection("networth"); setTab("pot"); }} style={{ ...btnSecondary,padding:"6px 10px",fontSize:12 }}>See breakdown</button>
+                        <button onClick={() => { haptic(6); dismissTierEvent(); }} style={{ ...btnSecondary,padding:"6px 10px",fontSize:12,background:"none" }}>Got it</button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* 1.0 Classic: the same swipeable accounts, without the 2.0 tiles */}
+              {!homeV2 && (
+                <AccountStack items={stackItems} mny={mny} onOpen={openStackItem} textMain={textMain} textMute={textMute} border={border} accent={accent}/>
+              )}
+
+              {/* 2.0: swipeable accounts + quick totals */}
+              {homeV2 && (
+                <>
+                  <AccountStack items={stackItems} mny={mny} onOpen={openStackItem} textMain={textMain} textMute={textMute} border={border} accent={navAccent}
+                    retroInk={isRetro ? (dark ? RETRO_THEME_DARK.border : RETRO_THEME.border) : undefined} retroShadow={isRetro ? RETRO_RUNTIME.ink : undefined}/>
+                  <div style={{ display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:10,marginBottom:12 }}>
+                    {[["Usable", compactINR(usableTotal), textMain, "usable"], ["Saved", compactINR((Number(pot.savings)||0)+(Number(pot.investments)||0)), isRetro?(dark?"#38D6CF":"#137A63"):dark?"#6EE7B7":"#0B7A55", "networth"], ["Card due", compactINR(cardDues), cardDues>0?(dark?"#FF8A7A":"#B4351F"):textMain, "cards"]].map(([label, value, color, go]) => (
+                      <button key={label} onClick={() => { haptic(6); if (go === "cards") { setBillsSubTab("cards"); setTab("bills"); } else { setPotSection(go); setTab("pot"); } }}
+                        style={{ background:cardBg,border:isRetro?`2px solid ${retroLine}`:cardBorder,boxShadow:isRetro?rShadow(3):"none",borderRadius:16,padding:12,textAlign:"left",cursor:"pointer",minWidth:0,fontFamily:"inherit" }}>
+                        <span style={{ display:"block",fontSize:11,color:textMute }}>{label}</span>
+                        <span className={mny} style={{ display:"block",marginTop:4,fontSize:15,fontWeight:600,color,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{value}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
               {/* ── STREAK CARD ── */}
               {!simpleMode && (
               <StreakCard
@@ -5661,8 +6114,45 @@ export default function App() {
 
               <div style={{ height:12 }}/>
 
+              {/* 2.0: month spend, split by category */}
+              {homeV2 && (
+                <div style={cardStyle}>
+                  <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",gap:8 }}>
+                    <p style={{ margin:0,fontSize:13,fontWeight:500,color:textMain }}>{MONTH_LABELS[new Date(today + "T00:00:00").getMonth()]} spend</p>
+                    <button onClick={() => { setEditingBudget(e => !e); setBudgetInput(budget || ""); }} className={mny}
+                      style={{ background:"none",border:"none",color:textMute,fontSize:12,cursor:"pointer",padding:0,minHeight:32,fontFamily:"inherit" }}>
+                      {editingBudget ? "Cancel" : budget > 0 ? (remaining >= 0 ? `₹${remaining.toLocaleString("en-IN")} left · Edit` : `₹${Math.abs(remaining).toLocaleString("en-IN")} over · Edit`) : "Set a budget"}
+                    </button>
+                  </div>
+                  {editingBudget && (
+                    <div style={{ display:"flex",gap:8,margin:"6px 0" }}>
+                      <input type="number" inputMode="decimal" value={budgetInput} onChange={e => setBudgetInput(e.target.value)} placeholder="Monthly budget ₹" aria-label="Monthly budget" style={inputStyle}/>
+                      <button onClick={saveBudget} style={btnPrimary}>Save</button>
+                    </div>
+                  )}
+                  <p className={mny} style={{ margin:"4px 0 10px",fontSize:26,fontWeight:600,letterSpacing:"-0.02em",color:budget > 0 && remaining < 0 ? (dark ? "#FF8A7A" : "#B4351F") : textMain }}>
+                    ₹{spent.toLocaleString("en-IN")}{budget > 0 && <span style={{ fontSize:13,fontWeight:400,color:textMute }}> / ₹{budget.toLocaleString("en-IN")}</span>}
+                  </p>
+                  <div role="img" aria-label={luxeSpend.length ? `Spending by category: ${luxeSpend.map(s => `${s.name} ₹${Math.round(s.v)}`).join(", ")}` : "No spending yet this month"}
+                    style={isRetro ? { display:"flex",height:16,border:`2px solid ${retroLine}`,overflow:"hidden" } : { display:"flex",gap:3,height:8,borderRadius:4,overflow:"hidden" }}>
+                    {luxeSpend.map(s => <div key={s.name} style={{ flex:s.v,background:s.other ? textMute : getCatAccent(s.name),borderRight:isRetro?`2px solid ${retroLine}`:undefined }}/>)}
+                    {(luxeSpend.length === 0 || (budget > 0 && spent < budget)) && <div style={{ flex:luxeSpend.length === 0 ? 1 : budget - spent,background:subbg }}/>}
+                  </div>
+                  {luxeSpend.length > 0 && (
+                    <div style={{ display:"flex",flexWrap:"wrap",gap:"4px 12px",marginTop:10,fontSize:11,color:textMute }}>
+                      {luxeSpend.map(s => (
+                        <button key={s.name} onClick={() => { if (!s.other) { haptic(6); setDrillCat(s.name); } }}
+                          style={{ display:"flex",alignItems:"center",gap:4,background:"none",border:"none",padding:0,color:textMute,fontSize:11,cursor:s.other ? "default" : "pointer",fontFamily:"inherit" }}>
+                          <span aria-hidden="true" style={{ width:isRetro?9:7,height:isRetro?9:7,borderRadius:"50%",background:s.other ? textMute : getCatAccent(s.name),border:isRetro?`1.5px solid ${retroLine}`:undefined }}/>{s.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Budget bar */}
-              {budget>0 && (
+              {!homeV2 && budget>0 && (
                 <div style={{ ...cardStyle, marginBottom:12 }}>
                   <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8 }}>
                     <span style={{ fontSize:13,fontWeight:600,color:textMain }}>Monthly Budget</span>
@@ -5674,7 +6164,7 @@ export default function App() {
                       <button onClick={saveBudget} style={btnPrimary}>Save</button>
                     </div>
                   )}
-                  <div style={{ width:"100%",height:10,borderRadius:99,overflow:"hidden",background:dark?"#1f2937":"#f3f4f6" }}>
+                  <div style={{ width:"100%",height:10,borderRadius:99,overflow:"hidden",background:dark?tn("#1f2937"):"#f3f4f6" }}>
                     <div style={{ height:10,borderRadius:99,width:`${percentUsed}%`,background:percentUsed>=90?"linear-gradient(to right,#ef4444,#f97316)":"linear-gradient(to right,#6366f1,#8b5cf6)",transition:"width 0.5s" }}/>
                   </div>
                   <div style={{ display:"flex",justifyContent:"space-between",fontSize:11,color:textMute,marginTop:5 }}>
@@ -5684,7 +6174,7 @@ export default function App() {
                   </div>
                 </div>
               )}
-              {!budget && (
+              {!homeV2 && !budget && (
                 <button onClick={() => { setEditingBudget(true); setBudgetInput(""); }}
                   style={{ ...cardStyle,width:"100%",border:`1px dashed ${border}`,background:"none",cursor:"pointer",marginBottom:12,display:"flex",alignItems:"center",justifyContent:"center",gap:6,color:textMute,fontSize:13,padding:"14px 16px" }}>
                   <PlusIcon/>Set a monthly budget
@@ -5706,7 +6196,7 @@ export default function App() {
                           ₹{r.spent.toLocaleString("en-IN")} / ₹{r.limit.toLocaleString("en-IN")}
                         </span>
                       </div>
-                      <div style={{ height:6,borderRadius:isRetro?0:99,background:dark?"#1f2937":"#f3f4f6",overflow:"hidden" }}>
+                      <div style={{ height:6,borderRadius:isRetro?0:99,background:dark?tn("#1f2937"):"#f3f4f6",overflow:"hidden" }}>
                         <div style={{ height:"100%",width:`${Math.min(100,r.pct)}%`,background:r.pct>=100?"#ef4444":r.pct>=80?"#f59e0b":getCatAccent(r.name),transition:"width 0.4s" }}/>
                       </div>
                     </div>
@@ -5734,7 +6224,7 @@ export default function App() {
                 </div>
                 {!simpleMode && (
                 <div onClick={() => { if(topCategory){haptic(8);setDrillCat(topCategory);} }}
-                  style={{ background:cardBg,border:tintBorder(topCategory?(dark?"#374151":"#e0e7ff"):border),borderRadius:16,padding:"14px 16px",cursor:topCategory?"pointer":"default",minWidth:0,overflow:"hidden" }}>
+                  style={{ background:cardBg,border:tintBorder(topCategory?(dark?tn("#374151"):"#e0e7ff"):border),borderRadius:16,padding:"14px 16px",cursor:topCategory?"pointer":"default",minWidth:0,overflow:"hidden" }}>
                   <p style={{ margin:0,fontSize:11,color:textMute,fontWeight:500,marginBottom:4 }}>Top category</p>
                   {topCategory
                     ? <><p style={{ margin:0,fontSize:16,fontWeight:700,color:textMain,display:"flex",alignItems:"center",gap:4,minWidth:0 }}>
@@ -5755,15 +6245,23 @@ export default function App() {
                 )}
               </div>
 
+              {/* 2.0: recent spends (1.0 keeps "Today's spends" below) */}
+              {homeV2 && (
+                <RecentCard expenses={expenses} today={today} getCatAccent={getCatAccent} sourceName={sourceName}
+                  onSeeAll={() => { haptic(6); setTab("expenses"); }} onEdit={item => { editExpense(item); setTab("scanvoice"); }}
+                  mny={mny} cardStyle={cardStyle} textMain={textMain} textMute={textMute} border={border}
+                  retroLine={isRetro ? retroLine : undefined} linkAccent={isRetro ? navAccent : undefined}/>
+              )}
+
               {/* Today's spends */}
-              {(() => {
+              {!homeV2 && (() => {
                 const todayItems = grouped[today] || [];
                 if (todayItems.length===0) return (
                   <div style={{ ...cardStyle,textAlign:"center",padding:"20px 16px" }}>
                     <p style={{ margin:0,fontSize:13,fontWeight:600,color:textMain }}>Nothing spent today</p>
                     <p style={{ margin:"4px 0 12px",fontSize:12,color:textMute }}>Tap below to log your first spend</p>
                     <button onClick={() => setTab("scanvoice")}
-                      style={{ background:accent,color:"#fff",border:"none",borderRadius:12,padding:"9px 20px",fontSize:13,fontWeight:600,cursor:"pointer",display:"inline-flex",alignItems:"center",gap:6 }}>
+                      style={{ background:accent,color:onAccent(accent),border:"none",borderRadius:12,padding:"9px 20px",fontSize:13,fontWeight:600,cursor:"pointer",display:"inline-flex",alignItems:"center",gap:6 }}>
                       <PlusIcon/>Log a spend
                     </button>
                   </div>
@@ -5870,7 +6368,7 @@ export default function App() {
                     <select
                       value={viewMonth}
                       onChange={e => setViewMonth(e.target.value)}
-                      style={{ background:dark?"#1f2937":"#f8fafc",border:`1px solid ${viewMonth!==currentYM?(dark?"#818cf8":"#6366f1"):inputBorder}`,color:textMain,borderRadius:10,padding:"8px 10px",fontSize:13,fontWeight:600,outline:"none",width:"100%",cursor:"pointer",boxSizing:"border-box" }}
+                      style={{ background:dark?tn("#1f2937"):"#f8fafc",border:`1px solid ${viewMonth!==currentYM?(dark?"#818cf8":"#6366f1"):inputBorder}`,color:textMain,borderRadius:10,padding:"8px 10px",fontSize:13,fontWeight:600,outline:"none",width:"100%",cursor:"pointer",boxSizing:"border-box" }}
                     >
                       {availableMonths.map(ym => {
                         const [yr, mo] = ym.split("-");
@@ -5887,7 +6385,7 @@ export default function App() {
                       value={viewDay}
                       onChange={e => setViewDay(e.target.value)}
                       disabled={availableDays.length===0}
-                      style={{ background:dark?"#1f2937":"#f8fafc",border:`1px solid ${viewDay!=="all"?(dark?"#818cf8":"#6366f1"):inputBorder}`,color:availableDays.length===0?textMute:textMain,borderRadius:10,padding:"8px 10px",fontSize:13,fontWeight:600,outline:"none",width:"100%",cursor:availableDays.length===0?"not-allowed":"pointer",opacity:availableDays.length===0?0.5:1,boxSizing:"border-box" }}
+                      style={{ background:dark?tn("#1f2937"):"#f8fafc",border:`1px solid ${viewDay!=="all"?(dark?"#818cf8":"#6366f1"):inputBorder}`,color:availableDays.length===0?textMute:textMain,borderRadius:10,padding:"8px 10px",fontSize:13,fontWeight:600,outline:"none",width:"100%",cursor:availableDays.length===0?"not-allowed":"pointer",opacity:availableDays.length===0?0.5:1,boxSizing:"border-box" }}
                     >
                       <option value="all">All days</option>
                       {availableDays.map(d => (
@@ -5912,7 +6410,7 @@ export default function App() {
                 {searchedExpenses.length > 0 && (
                   <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",background:dark?"rgba(239,68,68,0.06)":"rgba(239,68,68,0.04)",border:`1px solid ${dark?"rgba(239,68,68,0.15)":"rgba(239,68,68,0.1)"}`,borderRadius:8,padding:"7px 12px" }}>
                     <div style={{ display:"flex",alignItems:"center",gap:6 }}>
-                      <span style={{ fontSize:12,fontWeight:700,color:dark?"#f9fafb":"#111827" }}>
+                      <span style={{ fontSize:12,fontWeight:700,color:dark?"#f9fafb":tn("#111827") }}>
                         {searchAllMonths && expenseFiltersActive ? "All months" : viewDay !== "all"
                           ? formatDate(viewDay)
                           : (() => { const [yr,mo] = viewMonth.split("-"); return `${MONTH_LABELS[Number(mo)-1]} ${yr}`; })()
@@ -5971,13 +6469,21 @@ export default function App() {
 
               {potSection==="usable" && (
                 <>
+                  {isLuxe ? (
+                  <div style={{ ...cardStyle,background:"linear-gradient(125deg,#EDEDF0 0%,#B9BAC0 38%,#E4E5E9 62%,#A3A4AA 100%)",border:"none",color:"#0A0A0B",padding:20 }}>
+                    <p style={{ margin:0,fontSize:11,fontWeight:600,letterSpacing:"0.2em",textTransform:"uppercase",color:"#3A3A40" }}>Usable money</p>
+                    <p className={mny} style={{ margin:"6px 0 0",fontSize:34,fontWeight:600,letterSpacing:"-0.03em",lineHeight:1.1,color:usableTotal<0?"#9B1C1C":"#0A0A0B" }}>{usableTotal<0?"-":""}₹{Math.abs(usableTotal).toLocaleString("en-IN")}</p>
+                    <p style={{ margin:"6px 0 0",fontSize:12,color:"#3A3A40" }}>Cash + {banks.length} bank account{banks.length===1?"":"s"}</p>
+                  </div>
+                  ) : (
                   <div style={{ ...cardStyle,background:dark?"linear-gradient(135deg,#111827,#1c1410)":"linear-gradient(135deg,#fffbeb,#fef3c7)",border:dark?"1px solid #292117":"1px solid #fde68a",display:"flex",flexDirection:"column",alignItems:"center",padding:"24px 16px 16px",gap:10 }}>
                     <MoneyBag fillPercent={usableFillPct} amount={usableTotal} size="lg"/>
                     <p className={`mpulse${mny?" "+mny:""}`} style={{ fontSize:26,fontWeight:800,fontFamily:"'DM Mono',monospace",color:usableTotal<=0?"#ef4444":"#f59e0b",letterSpacing:"-1.5px",margin:0 }}>
                       ₹{usableTotal.toLocaleString("en-IN")}
                     </p>
-                    <div style={{ width:"100%",maxWidth:280 }}><div style={{ width:"100%",height:8,borderRadius:99,overflow:"hidden",background:dark?"#1f2937":"#fde68a" }}><div style={{ height:8,borderRadius:99,width:`${usableFillPct}%`,background:"linear-gradient(to right,#f97316,#fbbf24)",transition:"width 0.7s ease" }}/></div></div>
+                    <div style={{ width:"100%",maxWidth:280 }}><div style={{ width:"100%",height:8,borderRadius:99,overflow:"hidden",background:dark?tn("#1f2937"):"#fde68a" }}><div style={{ height:8,borderRadius:99,width:`${usableFillPct}%`,background:"linear-gradient(to right,#f97316,#fbbf24)",transition:"width 0.7s ease" }}/></div></div>
                   </div>
+                  )}
                   {/* Cash row */}
                   <div style={cardStyle}>
                     <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:cashMode?10:0 }}>
@@ -5985,8 +6491,8 @@ export default function App() {
                       <span style={{ flex:1,fontSize:14,fontWeight:600 }}>Cash in Hand</span>
                       <span className={mny} style={{ fontSize:18,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#16a34a" }}>₹{(Number(pot.usableCash)||0).toLocaleString("en-IN")}</span>
                       <div style={{ display:"flex",gap:4 }}>
-                        <button onClick={() => setCashMode(cashMode==="add"?null:"add")} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:cashMode==="add"?"#16a34a":(dark?"#1f2937":"#f0fdf4"),color:cashMode==="add"?"#fff":(dark?"#34d399":"#16a34a"),lineHeight:1 }}>+</button>
-                        <button onClick={() => setCashMode(cashMode==="minus"?null:"minus")} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:cashMode==="minus"?"#dc2626":(dark?"#1f2937":"#fff1f2"),color:cashMode==="minus"?"#fff":(dark?"#f87171":"#dc2626"),lineHeight:1 }}>-</button>
+                        <button onClick={() => setCashMode(cashMode==="add"?null:"add")} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:cashMode==="add"?"#16a34a":(dark?tn("#1f2937"):"#f0fdf4"),color:cashMode==="add"?"#fff":(dark?"#34d399":"#16a34a"),lineHeight:1 }}>+</button>
+                        <button onClick={() => setCashMode(cashMode==="minus"?null:"minus")} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:cashMode==="minus"?"#dc2626":(dark?tn("#1f2937"):"#fff1f2"),color:cashMode==="minus"?"#fff":(dark?"#f87171":"#dc2626"),lineHeight:1 }}>-</button>
                       </div>
                     </div>
                     {cashMode && (
@@ -6006,13 +6512,13 @@ export default function App() {
                         <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:bkMode?10:0 }}>
                           <div style={{ width:10,height:10,borderRadius:"50%",background:"#2563eb",flexShrink:0 }}/>
                           <div style={{ flex:1,minWidth:0 }}>
-                            <span style={{ fontSize:14,fontWeight:700,color:dark?"#f9fafb":"#111827" }}>{bk.name}</span>
+                            <span style={{ fontSize:14,fontWeight:700,color:dark?"#f9fafb":tn("#111827") }}>{bk.name}</span>
                             {bk.isDefault && <span style={{ marginLeft:6,fontSize:10,fontWeight:700,padding:"1px 6px",borderRadius:99,background:dark?"#172554":"#dbeafe",color:dark?"#93c5fd":"#1d4ed8" }}>DEFAULT</span>}
                           </div>
                           <span className={mny} style={{ fontSize:18,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#2563eb" }}>₹{(Number(bk.balance)||0).toLocaleString("en-IN")}</span>
                           <div style={{ display:"flex",gap:4 }}>
-                            <button onClick={() => setBankMode(bkMode==="add"?null:{id:bk.id,dir:"add"})} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:bkMode==="add"?"#16a34a":(dark?"#1f2937":"#f0fdf4"),color:bkMode==="add"?"#fff":(dark?"#34d399":"#16a34a"),lineHeight:1 }}>+</button>
-                            <button onClick={() => setBankMode(bkMode==="minus"?null:{id:bk.id,dir:"minus"})} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:bkMode==="minus"?"#dc2626":(dark?"#1f2937":"#fff1f2"),color:bkMode==="minus"?"#fff":(dark?"#f87171":"#dc2626"),lineHeight:1 }}>-</button>
+                            <button onClick={() => setBankMode(bkMode==="add"?null:{id:bk.id,dir:"add"})} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:bkMode==="add"?"#16a34a":(dark?tn("#1f2937"):"#f0fdf4"),color:bkMode==="add"?"#fff":(dark?"#34d399":"#16a34a"),lineHeight:1 }}>+</button>
+                            <button onClick={() => setBankMode(bkMode==="minus"?null:{id:bk.id,dir:"minus"})} style={{ width:30,height:30,borderRadius:8,border:"none",cursor:"pointer",fontSize:18,fontWeight:700,background:bkMode==="minus"?"#dc2626":(dark?tn("#1f2937"):"#fff1f2"),color:bkMode==="minus"?"#fff":(dark?"#f87171":"#dc2626"),lineHeight:1 }}>-</button>
                           </div>
                         </div>
                         {bkMode && (
@@ -6096,7 +6602,7 @@ export default function App() {
                         <div style={{ display:"flex",gap:5,flexShrink:0 }}>
                           {!bk.isDefault && (
                             <button onClick={() => { setDefaultBank(bk.id); }} title="Set as default" aria-label="Set as default"
-                              style={{ padding:"4px 8px",borderRadius:8,border:`1px solid ${dark?"#374151":"#e5e7eb"}`,background:"none",cursor:"pointer",fontSize:11,color:textMute,fontWeight:600 }}>★ Default</button>
+                              style={{ padding:"4px 8px",borderRadius:8,border:`1px solid ${dark?tn("#374151"):"#e5e7eb"}`,background:"none",cursor:"pointer",fontSize:11,color:textMute,fontWeight:600 }}>★ Default</button>
                           )}
                           <button onClick={() => { setBankEditId(bk.id);setBankFormName(bk.name);setBankFormBalance(bk.balance||"");setShowBankManager(true); }} style={btnDanger} aria-label="Edit"><EditIcon/></button>
                           <button onClick={() => deleteBank(bk.id)} style={btnDanger} aria-label="Delete"><TrashIcon/></button>
@@ -6104,8 +6610,8 @@ export default function App() {
                       </div>
                     ))}
                   </div>
-                  <div style={{ ...cardStyle,display:"flex",justifyContent:"space-between",alignItems:"center" }}><span style={{ fontSize:13,color:textMute }}>Total Usable</span><span className={mny} style={{ fontSize:20,fontWeight:800,color:"#f59e0b",fontFamily:"'DM Mono',monospace" }}>₹{usableTotal.toLocaleString("en-IN")}</span></div>
-                  <div style={{ ...cardStyle,background:dark?"#0a1628":"#f0fdf4",border:tintBorder(dark?"#1e3a5f":"#bbf7d0") }}>
+                  <div style={{ ...cardStyle,display:"flex",justifyContent:"space-between",alignItems:"center" }}><span style={{ fontSize:13,color:textMute }}>Total Usable</span><span className={mny} style={{ fontSize:20,fontWeight:800,color:isLuxe?textMain:"#f59e0b",fontFamily:"'DM Mono',monospace" }}>₹{usableTotal.toLocaleString("en-IN")}</span></div>
+                  <div style={{ ...cardStyle,background:dark?tn("#0a1628"):"#f0fdf4",border:tintBorder(dark?tn("#1e3a5f"):"#bbf7d0") }}>
                     <p style={{ margin:"0 0 4px",fontSize:12,color:textMute }}>After all expenses this month</p>
                     <p className={mny} style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:usableTotal-monthlyTotal>=0?"#16a34a":"#ef4444" }}>₹{(usableTotal-monthlyTotal).toLocaleString("en-IN")}</p>
                     <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>Spent ₹{monthlyTotal.toLocaleString("en-IN")} this month</p>
@@ -6137,11 +6643,23 @@ export default function App() {
 
               {potSection==="networth" && (
                 <>
+                  {isLuxe ? (
+                  <div style={{ ...cardStyle,background:TIERS[tier].card,border:"none",color:TIERS[tier].ink,padding:20 }}>
+                    <p style={{ margin:0,fontSize:11,fontWeight:600,letterSpacing:"0.2em",textTransform:"uppercase",color:TIERS[tier].sub }}>Net worth · {TIERS[tier].name}</p>
+                    <p className={mny} style={{ margin:"6px 0 0",fontSize:34,fontWeight:600,letterSpacing:"-0.03em",lineHeight:1.1 }}>{netWorthTotal<0?"-":""}₹{Math.abs(netWorthTotal).toLocaleString("en-IN")}</p>
+                    <p className={mny} style={{ margin:"6px 0 0",fontSize:12,color:TIERS[tier].sub }}>
+                      {nwHistory[prevMonthKey] != null
+                        ? `${netWorthTotal - nwHistory[prevMonthKey] >= 0 ? "+" : "−"} ₹${Math.abs(Math.round(netWorthTotal - nwHistory[prevMonthKey])).toLocaleString("en-IN")} since last month`
+                        : "Usable money + savings + investments + gold − card dues"}
+                    </p>
+                  </div>
+                  ) : (
                   <div style={{ ...cardStyle,background:dark?"linear-gradient(135deg,#111827,#1a1028)":"linear-gradient(135deg,#faf5ff,#ede9fe)",border:tintBorder(dark?"#2e1065":"#ddd6fe"),display:"flex",flexDirection:"column",alignItems:"center",padding:"24px 16px 16px",gap:10 }}>
                     <MoneyBag fillPercent={nwFillActual} amount={netWorthTotal} size="lg"/>
                     <p className={`mpulse${mny?" "+mny:""}`} style={{ fontSize:30,fontWeight:800,fontFamily:"'DM Mono',monospace",color:"#7c3aed",letterSpacing:"-1.5px",margin:0 }}>{netWorthTotal<0?"-":""}₹{Math.abs(netWorthTotal).toLocaleString("en-IN")}</p>
-                    <div style={{ width:"100%",maxWidth:280 }}><div style={{ width:"100%",height:8,borderRadius:99,overflow:"hidden",background:dark?"#1f2937":"#ddd6fe" }}><div style={{ height:8,borderRadius:99,width:`${nwFillActual}%`,background:"linear-gradient(to right,#7c3aed,#a78bfa)",transition:"width 0.7s ease" }}/></div></div>
+                    <div style={{ width:"100%",maxWidth:280 }}><div style={{ width:"100%",height:8,borderRadius:99,overflow:"hidden",background:dark?tn("#1f2937"):"#ddd6fe" }}><div style={{ height:8,borderRadius:99,width:`${nwFillActual}%`,background:"linear-gradient(to right,#7c3aed,#a78bfa)",transition:"width 0.7s ease" }}/></div></div>
                   </div>
+                  )}
                   <div style={cardStyle}>
                     <div style={{ display:"flex",alignItems:"center",gap:6,marginBottom:14 }}><TrendIcon/><span style={{ fontSize:14,fontWeight:700 }}>Breakdown</span></div>
                     {[["usableCash","Cash in Hand","#16a34a"],["savings","Savings / FD","#7c3aed"],["investments","Investments","#db2777"]].map(([field,label,color]) => (
@@ -6338,7 +6856,7 @@ export default function App() {
                     const confirming = catDeleteConfirm === cat.name;
                     const isOthers = cat.name === "Others";
                     return (
-                      <div key={cat.name} style={{ display:"flex",alignItems:"center",flexWrap:"wrap",gap:10,padding:"7px 10px",borderRadius:10,background:dark?"#1f2937":"#f8fafc",border:`1px solid ${excluded?(dark?"rgba(99,102,241,0.3)":"rgba(99,102,241,0.2)"):border}` }}>
+                      <div key={cat.name} style={{ display:"flex",alignItems:"center",flexWrap:"wrap",gap:10,padding:"7px 10px",borderRadius:10,background:dark?tn("#1f2937"):"#f8fafc",border:`1px solid ${excluded?(dark?"rgba(99,102,241,0.3)":"rgba(99,102,241,0.2)"):border}` }}>
                         <span style={{ ...cs,padding:"2px 8px",borderRadius:99,fontSize:11,fontWeight:600,flex:1,display:"flex",alignItems:"center",gap:4 }}>
                           {cat.name} {excluded && <span style={{ fontSize:10,opacity:0.8 }}>🎁</span>}
                         </span>
@@ -6351,7 +6869,7 @@ export default function App() {
                             {excluded?"gift/transfer":"expense"}
                           </span>
                           <button onClick={() => { haptic(6); toggleCatBudgetExclusion(cat.name); showToast(excluded?`${cat.name} back in budget`:`${cat.name} excluded from budget`); }}
-                            style={{ width:36,height:20,borderRadius:99,border:"none",cursor:"pointer",position:"relative",background:excluded?(dark?"#6366f1":"#4f46e5"):(dark?"#374151":"#e5e7eb"),transition:"background 0.2s",flexShrink:0 }}>
+                            style={{ width:36,height:20,borderRadius:99,border:"none",cursor:"pointer",position:"relative",background:excluded?(dark?"#6366f1":"#4f46e5"):(dark?tn("#374151"):"#e5e7eb"),transition:"background 0.2s",flexShrink:0 }}>
                             <div style={{ position:"absolute",top:2,left:excluded?18:2,width:16,height:16,borderRadius:"50%",background:"#fff",transition:"left 0.2s",boxShadow:"0 1px 3px rgba(0,0,0,0.2)" }}/>
                           </button>
                           {!isOthers && (
@@ -6418,7 +6936,7 @@ export default function App() {
                 {[["recurring","🔁 Bills"],["loans","🏦 Loans"],["cards","💳 Cards"]].map(([id,label]) => (
                   <button key={id} onClick={() => setBillsSubTab(id)}
                     style={{ flex:1,padding:"8px 6px",borderRadius:10,border:"none",cursor:"pointer",fontSize:12,fontWeight:700,
-                      background:billsSubTab===id ? (dark?"#1e293b":"#fff") : "transparent",
+                      background:billsSubTab===id ? (dark?(isRetro?RETRO_THEME_DARK.subbg:tn("#1e293b")):"#fff") : "transparent",
                       color:billsSubTab===id ? (id==="recurring"?accent:id==="cards"?"#7c3aed":"#0ea5e9") : textMute,
                       boxShadow:billsSubTab===id?"0 1px 6px rgba(0,0,0,0.10)":"none",
                       transition:"all 0.15s",whiteSpace:"nowrap" }}>
@@ -6501,7 +7019,7 @@ export default function App() {
                                     {isDueToday&&!paidTM&&!r.paused&&<span style={{ background:"#fff7ed",color:"#ea580c",borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:700 }}>Due today</span>}
                                     {dueSoon&&!r.paused&&<span style={{ background:"#fffbeb",color:"#ca8a04",borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:600 }}>{days===1 ? "Due tomorrow" : `Due in ${days}d`}</span>}
                                     {paidTM&&<span style={{ background:dark?"#052e16":"#d1fae5",color:dark?"#34d399":"#065f46",borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:600,display:"flex",alignItems:"center",gap:3 }}><CheckIcon/>Paid</span>}
-                                    {r.paused&&<span style={{ background:dark?"#374151":"#f3f4f6",color:textMute,borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:600 }}>⏸ Paused</span>}
+                                    {r.paused&&<span style={{ background:dark?tn("#374151"):"#f3f4f6",color:textMute,borderRadius:99,padding:"2px 8px",fontSize:11,fontWeight:600 }}>⏸ Paused</span>}
                                   </div>
                                   <div style={{ display:"flex",gap:16,fontSize:12,color:textMute }}><span>₹{r.amount.toLocaleString("en-IN")} / {r.frequency}</span><span>Next: {formatDate(r.nextDue)}</span></div>
                                 </div>
@@ -6627,7 +7145,7 @@ export default function App() {
                               const checked = itemParticipantIds.includes(p.id);
                               return (
                                 <div key={p.id} style={{ display:"flex",alignItems:"center",gap:8 }}>
-                                  <button onClick={() => toggleItemParticipant(p.id)} style={{ width:20,height:20,borderRadius:6,border:`1.5px solid ${checked?accent:border}`,background:checked?accent:"none",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,color:"#fff" }}>
+                                  <button onClick={() => toggleItemParticipant(p.id)} style={{ width:20,height:20,borderRadius:6,border:`1.5px solid ${checked?accent:border}`,background:checked?accent:"none",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,color:onAccent(accent) }}>
                                     {checked && <CheckIcon/>}
                                   </button>
                                   <span style={{ fontSize:13,color:textMain }}>{p.name}{p.id===itemPaidBy?" (paid)":""}</span>
@@ -6747,7 +7265,7 @@ export default function App() {
           <>
             <div onClick={() => setShowNotifPanel(false)} style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:200,backdropFilter:"blur(2px)" }}/>
             <div style={{ position:"fixed",bottom:0,left:0,right:0,zIndex:201,background:cardBg,borderRadius:isRetro?"0":"20px 20px 0 0",maxHeight:"75vh",display:"flex",flexDirection:"column",boxShadow:"0 -8px 32px rgba(0,0,0,0.18)" }}>
-              <div style={{ display:"flex",justifyContent:"center",padding:"12px 0 4px",flexShrink:0 }}><div style={{ width:36,height:4,borderRadius:99,background:dark?"#374151":"#e5e7eb" }}/></div>
+              <div style={{ display:"flex",justifyContent:"center",padding:"12px 0 4px",flexShrink:0 }}><div style={{ width:36,height:4,borderRadius:99,background:dark?tn("#374151"):"#e5e7eb" }}/></div>
               <div style={{ padding:"0 20px 8px",display:"flex",justifyContent:"space-between",alignItems:"center",flexShrink:0 }}>
                 <p style={{ margin:0,fontSize:16,fontWeight:700,color:textMain }}>Notifications</p>
                 <div style={{ display:"flex",gap:8,alignItems:"center" }}>
@@ -6762,7 +7280,7 @@ export default function App() {
                   <div style={{ marginBottom:16 }}>
                     <p style={{ margin:"0 0 8px",fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",color:textMute }}>Due soon</p>
                     {reminders.map(item => (
-                      <div key={item.id} style={{ display:"flex",alignItems:"center",gap:10,padding:"10px 12px",background:dark?"#1f2937":"#f8fafc",borderRadius:12,marginBottom:6,border:cardBorder }}>
+                      <div key={item.id} style={{ display:"flex",alignItems:"center",gap:10,padding:"10px 12px",background:dark?tn("#1f2937"):"#f8fafc",borderRadius:12,marginBottom:6,border:cardBorder }}>
                         <div style={{ fontSize:18,flexShrink:0 }}>{item.daysUntil<0?"⚠️":item.daysUntil===0?"🔔":"⏰"}</div>
                         <div style={{ flex:1 }}>
                           <p style={{ margin:0,fontSize:13,fontWeight:700,color:item.daysUntil<0?"#ef4444":item.daysUntil===0?"#f97316":"#f59e0b" }}>{item.name}</p>
@@ -6800,7 +7318,7 @@ export default function App() {
           <>
             <div onClick={() => setShowSettings(false)} style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:200,backdropFilter:"blur(2px)" }}/>
             <div style={{ position:"fixed",bottom:0,left:0,right:0,zIndex:201,background:cardBg,borderRadius:isRetro?"0":"20px 20px 0 0",padding:"0 0 env(safe-area-inset-bottom,20px)",boxShadow:"0 -8px 32px rgba(0,0,0,0.18)",display:"flex",flexDirection:"column",maxHeight:"88vh" }}>
-              <div style={{ display:"flex",justifyContent:"center",padding:"12px 0 4px",flexShrink:0 }}><div style={{ width:36,height:4,borderRadius:99,background:dark?"#374151":"#e5e7eb" }}/></div>
+              <div style={{ display:"flex",justifyContent:"center",padding:"12px 0 4px",flexShrink:0 }}><div style={{ width:36,height:4,borderRadius:99,background:dark?tn("#374151"):"#e5e7eb" }}/></div>
               <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"0 20px 8px",flexShrink:0 }}>
                 <p style={{ margin:0,fontSize:16,fontWeight:700,color:textMain }}>Settings</p>
                 <button onClick={() => setShowSettings(false)} style={{ background:"none",border:cardBorder,borderRadius:8,padding:"4px 10px",cursor:"pointer",fontSize:12,color:textMute,fontWeight:600 }}>✕ Close</button>
@@ -6825,8 +7343,8 @@ export default function App() {
                     <>
                       <div style={{ display:"flex",gap:6,marginBottom:10 }}>
                         <input value={nameInput} onChange={e => setNameInput(e.target.value)} placeholder="Your name" onKeyDown={e => e.key==="Enter"&&saveName()}
-                          style={{ flex:1,background:dark?"#1f2937":"#f8fafc",border:`1px solid ${dark?"#374151":"#e5e7eb"}`,color:textMain,borderRadius:10,padding:"7px 12px",fontSize:13,outline:"none" }} autoFocus/>
-                        <button onClick={saveName} style={{ background:accent,color:"#fff",border:"none",borderRadius:10,padding:"7px 14px",fontSize:13,fontWeight:600,cursor:"pointer" }}>Save</button>
+                          style={{ flex:1,background:dark?tn("#1f2937"):"#f8fafc",border:`1px solid ${dark?tn("#374151"):"#e5e7eb"}`,color:textMain,borderRadius:10,padding:"7px 12px",fontSize:13,outline:"none" }} autoFocus/>
+                        <button onClick={saveName} style={{ background:accent,color:onAccent(accent),border:"none",borderRadius:10,padding:"7px 14px",fontSize:13,fontWeight:600,cursor:"pointer" }}>Save</button>
                       </div>
                       <p style={{ margin:"0 0 8px",fontSize:12,fontWeight:600,color:textMute }}>Profile picture</p>
                       <div style={{ display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:6 }}>
@@ -6906,19 +7424,24 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* Retro theme toggle — optional full palette (retro-ink outline + teal/orange/yellow), now with its own dark mode variant */}
+                  {/* App style: 2.0 Black Card (default), 1.0 Classic, Retro. All work with Dark mode. */}
                   <div style={{ padding:"10px 0" }}>
-                    <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between" }}>
-                      <div style={{ display:"flex",alignItems:"center",gap:10 }}>
-                        <div style={{ width:18,height:18,borderRadius:0,background:dark?RETRO_THEME_DARK.cardBg:"#ffffff",border:`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`,flexShrink:0 }}/>
-                        <span style={{ fontSize:14,color:textMain }}>Retro theme</span>
-                      </div>
-                      <button onClick={() => { haptic(6); setThemeStyle(isRetro?"classic":"retro"); }}
-                        style={{ width:44,height:24,borderRadius:99,border:"none",cursor:"pointer",position:"relative",background:isRetro?(dark?RETRO_THEME_DARK.orange:RETRO_THEME.orange):(dark?"#374151":"#e5e7eb"),transition:"background 0.2s" }}>
-                        <div style={{ position:"absolute",top:2,left:isRetro?22:2,width:20,height:20,borderRadius:"50%",background:"#fff",transition:"left 0.2s",boxShadow:"0 1px 4px rgba(0,0,0,0.2)" }}/>
-                      </button>
+                    <p style={{ margin:"0 0 8px",fontSize:14,color:textMain }}>App style</p>
+                    <div role="radiogroup" aria-label="App style" style={{ display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8 }}>
+                      {[["luxe","2.0 Black Card","#0A0A0B","#6EE7B7"],["classic","1.0 Classic","#FFFFFF","#0369a1"],["retro","Retro",RETRO_THEME.bg,RETRO_THEME.orange]].map(([id,label,sw,acc]) => {
+                        const on = themeStyle === id;
+                        return (
+                          <button key={id} role="radio" aria-checked={on} onClick={() => { haptic(6); setThemeStyle(id); }}
+                            style={{ display:"flex",flexDirection:"column",alignItems:"center",gap:6,padding:"10px 6px",borderRadius:isRetro?0:12,cursor:"pointer",background:on?subbg:"none",border:`${on?2:1}px solid ${on?accent:border}`,color:textMain,fontSize:12,fontWeight:on?700:500,fontFamily:"inherit" }}>
+                            <span aria-hidden="true" style={{ width:36,height:24,borderRadius:isRetro?0:6,background:sw,border:"1px solid rgba(127,127,127,0.35)",display:"flex",alignItems:"flex-end",justifyContent:"flex-end",padding:3,boxSizing:"border-box" }}>
+                              <span style={{ width:10,height:10,borderRadius:isRetro?0:"50%",background:acc }}/>
+                            </span>
+                            {label}
+                          </button>
+                        );
+                      })}
                     </div>
-                    <p style={{ margin:"6px 0 0",fontSize:11,color:textMute }}>A bold retro-outline palette with teal, orange &amp; yellow accents — replaces your accent color choice while on. Works with Dark mode too.</p>
+                    <p style={{ margin:"6px 0 0",fontSize:11,color:textMute }}>Every style works with Dark mode. Switching style never changes your data.</p>
                   </div>
                 </SettingsSection>
 
@@ -6970,7 +7493,7 @@ export default function App() {
                   </button>
                 </SettingsSection>
 
-                <p style={{ margin:"16px 0 0",fontSize:11,color:textMute,textAlign:"center" }}>mySpendr v3.4 · your money, your streak</p>
+                <p style={{ margin:"16px 0 0",fontSize:11,color:textMute,textAlign:"center" }}>mySpendr 2.0 (v4.3) · your money, your streak</p>
               </div>
             </div>
           </>
@@ -6980,11 +7503,11 @@ export default function App() {
             BOTTOM NAV - hidden in simple mode and travel mode (both single-page)
         ════════════════════════════════════════════════════════════════ */}
         {!travelMode.active && !simpleMode && (
-        <div style={{ position:"fixed",bottom:0,left:0,right:0,background:isRetro?(dark?"rgba(18,23,46,0.96)":"rgba(244,241,230,0.96)"):dark?"rgba(3,7,18,0.92)":"rgba(255,255,255,0.92)",backdropFilter:"blur(16px)",WebkitBackdropFilter:"blur(16px)",borderTop:isRetro?`3px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`1px solid ${border}`,boxShadow:isRetro?"0 -3px 0px 0px rgba(14,28,84,0.06)":"none",display:"flex",alignItems:"stretch",zIndex:100,paddingBottom:"env(safe-area-inset-bottom,0px)" }}>
+        <div style={{ position:"fixed",bottom:0,left:0,right:0,background:isRetro?(dark?"rgba(27,27,27,0.97)":"rgba(244,241,230,0.96)"):isLuxe?LX.nav:dark?"rgba(3,7,18,0.92)":"rgba(255,255,255,0.92)",backdropFilter:"blur(16px)",WebkitBackdropFilter:"blur(16px)",borderTop:isRetro?`3px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`1px solid ${border}`,boxShadow:isRetro?"0 -3px 0px 0px rgba(14,28,84,0.06)":"none",display:"flex",alignItems:"stretch",zIndex:100,paddingBottom:"env(safe-area-inset-bottom,0px)" }}>
           {[
             { id:"home",      label:"Home",    icon:<HomeIcon size={22}/> },
             { id:"expenses",  label:"Expenses",icon:<ListIcon size={22}/> },
-            { id:"scanvoice", label:"Add",     icon:<div style={{ width:52,height:52,flexShrink:0,borderRadius:isRetro?0:"50%",background:isRetro?(dark?RETRO_THEME_DARK.orange:RETRO_THEME.orange):`linear-gradient(135deg,${ACCENT_CLASSIC.light},${ACCENT_CLASSIC.dark})`,display:"flex",alignItems:"center",justifyContent:"center",boxShadow:isRetro?"3px 3px 0px 0px rgba(14,28,84,1)":"0 4px 16px rgba(79,70,229,0.4)",marginTop:-20,border:isRetro?`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`3px solid ${dark?"#030712":"#fff"}` }}><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke={isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):"white"} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></div> },
+            { id:"scanvoice", label:"Add",     icon:<div style={{ width:52,height:52,flexShrink:0,borderRadius:isRetro?0:isLuxe?18:"50%",background:navAccent,display:"flex",alignItems:"center",justifyContent:"center",boxShadow:isRetro?rShadow(3):isLuxe?"0 6px 18px rgba(0,0,0,0.3)":"0 4px 16px rgba(0,0,0,0.25)",marginTop:-20,border:isRetro?`2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:isLuxe?`3px solid ${bg}`:`3px solid ${dark?tn("#030712"):"#fff"}` }}><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke={onAccent(navAccent)} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></div> },
             // FIX (mobile icon fit): "Bills & Loans" at nowrap didn't fit a 1/5-width
             // tab on narrow phones — it spilled past the button's edge and visually
             // overlapped the "My Pot" icon next to it. Shortened to fit one line.
@@ -6998,9 +7521,9 @@ export default function App() {
                 style={{ flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:isScan?0:3,
                   padding:isScan?"0 0 4px":"8px 4px 8px",
                   margin:isRetro&&!isScan?"6px 3px":0,
-                  background:isRetro&&active&&!isScan?"rgba(242,162,94,0.28)":"none",
-                  border:isRetro&&active&&!isScan?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none",
-                  cursor:"pointer",color:active&&!isScan?accent:(isRetro?(dark?RETRO_THEME_DARK.textMute:RETRO_THEME.textMute):textMute),
+                  background:isRetro&&active&&!isScan?`${navAccent}2E`:"none",
+                  border:isRetro&&active&&!isScan?`2px solid ${navAccent}`:"none",
+                  cursor:"pointer",color:active&&!isScan?navAccent:(isRetro?(dark?RETRO_THEME_DARK.textMute:RETRO_THEME.textMute):textMute),
                   transition:"color 0.15s, background 0.15s",minWidth:0,
                   // FIX: overflow:hidden is only a safety net for the text label (below) so it can't
                   // spill into the next tab. The Add button has no label — it's a circle that
