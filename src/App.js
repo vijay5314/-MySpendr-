@@ -22,6 +22,7 @@ const KEYS = {
   GOALS:      "myspendr_goals_v1",
   BIO_CRED:   "myspendr_bio_cred_v1",
   SHIELD:     "myspendr_shield_v1",
+  NOSPEND:    "myspendr_nospend_v1",
   BANKS:      "myspendr_banks_v1",
   AVATAR:     "myspendr_avatar_v1",
   FRIENDS:    "myspendr_friends_v1",
@@ -151,6 +152,8 @@ function sanitizeBanks(raw) {
     .map(b => ({
       id: b.id,
       name: typeof b.name === "string" && b.name.trim() ? b.name : "Bank",
+      finish: typeof b.finish === "string" ? b.finish : "",
+      last4: typeof b.last4 === "string" && /^\d{4}$/.test(b.last4) ? b.last4 : "",
       balance: Math.max(0, asNumber(b.balance, 0)),
       isDefault: !!b.isDefault,
     }));
@@ -205,6 +208,8 @@ function sanitizeCards(raw) {
     ...c,
     id: c.id != null ? c.id : uid(),
     name: typeof c.name === "string" && c.name.trim() ? c.name : "Credit card",
+    finish: typeof c.finish === "string" ? c.finish : "",
+    last4: typeof c.last4 === "string" && /^\d{4}$/.test(c.last4) ? c.last4 : "",
     limit: Math.max(0, asNumber(c.limit, 0)),
     outstanding: Math.max(0, asNumber(c.outstanding, 0)),
     billDay: Math.max(1, Math.min(28, Math.round(asNumber(c.billDay, 1)))),
@@ -393,6 +398,36 @@ function daysFromToday(dateStr) {
   const ist = nowIST(); ist.setHours(0,0,0,0);
   return Math.round((new Date(dateStr + "T00:00:00") - ist) / 86400000);
 }
+// ── Streak, worked out from your data ─────────────────────────────────────
+// Each finished day is Spent (has an expense), No-spend (marked, no expense),
+// Shielded (empty, covered by a banked shield) or Missed. Today stays "open"
+// until midnight, so it never breaks the streak. Shields: one for every 7
+// days logged in a row, at most 2 banked, used automatically on a finished
+// empty day; logging that day later frees the shield again (it's recomputed).
+const SHIELD_EVERY = 7, SHIELD_MAX = 2;
+const isDateStr = d => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
+function addDaysStr(d, k) { const x = new Date(d + "T00:00:00"); x.setDate(x.getDate() + k); return ymd(x); }
+function computeStreak(expDates, nsDates, today) {
+  const status = {};
+  const logged = d => expDates.has(d) || nsDates.has(d);
+  const all = [...expDates, ...nsDates].filter(d => isDateStr(d) && d <= today).sort();
+  if (!all.length) return { count:0, longest:0, shields:0, toNextShield:SHIELD_EVERY, status:{ [today]:"open" }, todayLogged:false };
+  let d = all[0];
+  const floor = addDaysStr(today, -400);
+  if (d < floor) d = floor;
+  let run = 0, longest = 0, shields = 0, earn = 0;
+  const logDayIn = day => { status[day] = expDates.has(day) ? "spent" : "nospend"; run++; earn++; if (earn >= SHIELD_EVERY) { earn = 0; shields = Math.min(SHIELD_MAX, shields + 1); } };
+  for (; d < today; d = addDaysStr(d, 1)) {
+    if (logged(d)) logDayIn(d);
+    else if (run > 0 && shields > 0) { shields--; status[d] = "shielded"; run++; }
+    else { status[d] = "missed"; run = 0; earn = 0; }
+    longest = Math.max(longest, run);
+  }
+  const todayLogged = logged(today);
+  if (todayLogged) { logDayIn(today); longest = Math.max(longest, run); } else status[today] = "open";
+  return { count:run, longest, shields, toNextShield: shields >= SHIELD_MAX ? null : SHIELD_EVERY - earn, status, todayLogged };
+}
+
 function getLastNDays(n) {
   const ist = nowIST();
   return Array.from({ length: n }, (_, i) => {
@@ -577,138 +612,6 @@ function computeMonthlyTotal(expenses, excludedCategories = []) {
 
 // ── STREAK RANK ─────────────────────────────────────────────────────────────
 // The per-scene rank ladders (space / marina / F1 / volcano / DBZ) went away
-// with the scene picker. One neutral ladder now.
-function getStreakRank(count) {
-  if (count === 0) return { title: "Not started", color: "#6b7280" };
-  if (count < 7)   return { title: "Starting out", color: "#3b82f6" };
-  if (count < 14)  return { title: "Building",     color: "#06b6d4" };
-  if (count < 30)  return { title: "Consistent",   color: "#8b5cf6" };
-  if (count < 60)  return { title: "On a roll",    color: "#f59e0b" };
-  if (count < 100) return { title: "Dedicated",    color: "#ef4444" };
-  return              { title: "Unstoppable",      color: "#ec4899" };
-}
-
-// ── STREAK CARD ─────────────────────────────────────────────────────────────
-// Replaces the old PlanetHopperGame: a ~2,900-line animated canvas scene with
-// planets, yachts, volcanoes and a DBZ backdrop, plus ~4.6 MB of inlined
-// images. This is a plain card that follows the app's existing retro/normal
-// styling and shows the same information: streak count, rank, the last 14
-// days, and the log / freeze actions.
-function StreakCard({ streak, todayLogged, last14, freezeData, canFreeze, freezeHint, dark, isRetro, accent, cardBg, border, textMain, textMute, subbg, cardStyle, onLog, onFreeze }) {
-  const rank = getStreakRank(streak.count);
-  const longest = Math.max(streak.longestStreak || 0, streak.count || 0);
-  const logged = new Set(streak.loggedDates || []);
-  const dayLabels = ["S", "M", "T", "W", "T", "F", "S"];
-
-  return (
-    <div style={{ ...cardStyle, padding: 18, marginBottom: 0 }}>
-      {/* Count + rank */}
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
-        <div>
-          <p style={{ margin: 0, fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", color: textMute }}>
-            Logging streak
-          </p>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginTop: 4 }}>
-            <span style={{ fontSize: 40, fontWeight: 800, lineHeight: 1, fontFamily: "'DM Mono',monospace", color: textMain, letterSpacing: "-1.5px" }}>
-              {streak.count}
-            </span>
-            <span style={{ fontSize: 14, fontWeight: 600, color: textMute }}>
-              {streak.count === 1 ? "day" : "days"}
-            </span>
-          </div>
-          <span style={{
-            display: "inline-block", marginTop: 8, padding: "3px 10px",
-            borderRadius: isRetro ? 0 : 999,
-            border: isRetro ? `2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}` : `1px solid ${rank.color}55`,
-            background: isRetro ? (dark?RETRO_THEME_DARK.subbg:RETRO_THEME.subbg) : `${rank.color}18`,
-            fontSize: 11, fontWeight: 700, letterSpacing: "0.04em",
-            color: isRetro ? (dark?RETRO_THEME_DARK.textMain:RETRO_THEME.textMain) : rank.color,
-          }}>
-            {rank.title}
-          </span>
-        </div>
-        <div style={{ textAlign: "right" }}>
-          <p style={{ margin: 0, fontSize: 11, color: textMute, fontWeight: 500 }}>Best</p>
-          <p style={{ margin: "2px 0 0", fontSize: 18, fontWeight: 800, fontFamily: "'DM Mono',monospace", color: textMain }}>
-            {longest}
-          </p>
-        </div>
-      </div>
-
-      {/* Last 14 days */}
-      <div style={{ marginTop: 16 }}>
-        <p style={{ margin: "0 0 6px", fontSize: 11, color: textMute, fontWeight: 500 }}>Last 14 days</p>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(14,1fr)", gap: 4 }}>
-          {last14.map(d => {
-            const on = logged.has(d);
-            const isToday = d === last14[last14.length - 1];
-            const dow = new Date(d + "T00:00:00").getDay();
-            return (
-              <div key={d} title={d} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                <div style={{
-                  width: "100%", aspectRatio: "1 / 1",
-                  borderRadius: isRetro ? 0 : 5,
-                  background: on ? accent : (isRetro ? cardBg : subbg),
-                  border: isRetro
-                    ? `2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`
-                    : isToday ? `1.5px solid ${accent}` : `1px solid ${border}`,
-                }}/>
-                <span style={{ fontSize:10, color: textMute, lineHeight: 1 }}>{dayLabels[dow]}</span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Actions */}
-      <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
-        <button onClick={onLog} disabled={todayLogged}
-          style={{
-            flex: 1, padding: "11px 14px",
-            borderRadius: isRetro ? 0 : 12,
-            border: isRetro ? `2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}` : "none",
-            background: todayLogged ? (isRetro ? (dark?RETRO_THEME_DARK.subbg:RETRO_THEME.subbg) : subbg) : accent,
-            color: todayLogged ? textMute : (isRetro ? (dark?onAccent(accent):RETRO_THEME.border) : onAccent(accent)),
-            fontSize: 14, fontWeight: isRetro ? 800 : 700,
-            cursor: todayLogged ? "default" : "pointer",
-            boxShadow: isRetro && !todayLogged ? rShadow(3) : "none",
-          }}>
-          {todayLogged ? "Logged today ✓" : "Log a no-spend day"}
-        </button>
-        <button onClick={onFreeze} disabled={!canFreeze}
-          title={`${freezeData.available} freeze token${freezeData.available !== 1 ? "s" : ""} available · covers a missed yesterday`}
-          style={{
-            padding: "11px 14px",
-            borderRadius: isRetro ? 0 : 12,
-            border: isRetro ? `2.5px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}` : `1px solid ${border}`,
-            background: isRetro ? cardBg : subbg,
-            color: canFreeze ? textMain : textMute,
-            fontSize: 13, fontWeight: isRetro ? 800 : 600,
-            cursor: canFreeze ? "pointer" : "default",
-            display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap",
-          }}>
-          <Glyph d={ICON_PATHS.shield} size={15}/> <span style={{ fontFamily: "'DM Mono',monospace", fontSize: 12 }}>{freezeData.available}/{freezeData.earned}</span>
-        </button>
-      </div>
-      {freezeHint && <p style={{ margin:"10px 0 0",fontSize:11,color:"#f59e0b",fontWeight:600 }}>{freezeHint}</p>}
-    </div>
-  );
-}
-
-// Freeze tokens - one earned for every 7 days of the month
-// On month boundary reset: usedThisMonth resets to 0, re-earn starts fresh
-function getFreezeData(shieldState) {
-  const ist = nowIST();
-  const currentMonth = `${ist.getFullYear()}-${String(ist.getMonth()+1).padStart(2,"0")}`;
-  const dayOfMonth = ist.getDate(); // 1-based
-  // 1 token on day 7, 2 on day 14, 3 on day 21, 4 on day 28.
-  const earned = Math.floor(dayOfMonth / 7);
-  // Reset if we're in a new month
-  const usedThisMonth = shieldState.lastResetMonth === currentMonth ? (shieldState.usedThisMonth || 0) : 0;
-  const available = Math.max(0, earned - usedThisMonth);
-  return { earned, usedThisMonth, available, currentMonth };
-}
-
 // ── EMI DUE DATE REMINDERS ────────────────────────────────────────────────
 // Which month's instalment is next: the first unpaid month counting from the
 // first month ever paid, so a missed month stays visible (and is paid first)
@@ -2204,11 +2107,11 @@ function MonthlyReport({ month, expenses, pot, banks, cards, excludedCats, getCa
             </div>
             <div style={tile}>
               <p style={{ margin: 0, fontSize: 10, color: textMute }}>Spent</p>
-              <p className={mny} style={{ margin: "2px 0 0", fontSize: 15, fontWeight: 800, fontFamily: "'DM Mono',monospace", color: "#ef4444" }}>₹{data.spent.toLocaleString("en-IN")}</p>
+              <p style={{ margin: "2px 0 0", fontSize: 15, fontWeight: 800, fontFamily: "'DM Mono',monospace", color: "#ef4444" }}>₹{data.spent.toLocaleString("en-IN")}</p>
             </div>
             <div style={tile}>
               <p style={{ margin: 0, fontSize: 10, color: textMute }}>Left over</p>
-              <p className={mny} style={{ margin: "2px 0 0", fontSize: 15, fontWeight: 800, fontFamily: "'DM Mono',monospace", color: left >= 0 ? textMain : "#ef4444" }}>{left < 0 ? "-" : ""}₹{Math.abs(left).toLocaleString("en-IN")}</p>
+              <p style={{ margin: "2px 0 0", fontSize: 15, fontWeight: 800, fontFamily: "'DM Mono',monospace", color: left >= 0 ? textMain : "#ef4444" }}>{left < 0 ? "-" : ""}₹{Math.abs(left).toLocaleString("en-IN")}</p>
             </div>
           </div>
           <p style={{ margin: "0 0 12px", fontSize: 11, color: textMute }}>
@@ -2224,7 +2127,7 @@ function MonthlyReport({ month, expenses, pot, banks, cards, excludedCats, getCa
                 <div key={name} style={{ marginBottom: 6 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 3 }}>
                     <span style={{ ...getCatStyle(name), padding: "1px 8px", borderRadius: 99, fontSize: 11, fontWeight: 600 }}>{name}</span>
-                    <span className={mny} style={{ fontWeight: 700, color: textMain, fontFamily: "'DM Mono',monospace" }}>₹{total.toLocaleString("en-IN")} <span style={{ color: textMute, fontWeight: 500 }}>· {data.spent > 0 ? Math.round((total / data.spent) * 100) : 0}%</span></span>
+                    <span style={{ fontWeight: 700, color: textMain, fontFamily: "'DM Mono',monospace" }}>₹{total.toLocaleString("en-IN")} <span style={{ color: textMute, fontWeight: 500 }}>· {data.spent > 0 ? Math.round((total / data.spent) * 100) : 0}%</span></span>
                   </div>
                   <div style={{ height: 5, borderRadius: 99, background: dark ? tn("#1f2937") : "#f3f4f6", overflow: "hidden" }}>
                     <div style={{ height: "100%", width: `${Math.round((total / maxCat) * 100)}%`, background: getCatAccent(name) }} />
@@ -2240,7 +2143,7 @@ function MonthlyReport({ month, expenses, pot, banks, cards, excludedCats, getCa
               {data.notes.map(n => (
                 <div key={n.label} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, padding: "3px 0", gap: 8 }}>
                   <span style={{ color: textMain, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{n.label} <span style={{ color: textMute }}>×{n.count}</span></span>
-                  <span className={mny} style={{ fontWeight: 700, color: textMain, fontFamily: "'DM Mono',monospace", flexShrink: 0 }}>₹{n.total.toLocaleString("en-IN")}</span>
+                  <span style={{ fontWeight: 700, color: textMain, fontFamily: "'DM Mono',monospace", flexShrink: 0 }}>₹{n.total.toLocaleString("en-IN")}</span>
                 </div>
               ))}
             </div>
@@ -2287,7 +2190,7 @@ function MonthlyReport({ month, expenses, pot, banks, cards, excludedCats, getCa
           )}
 
           {data.biggest && (
-            <p className={mny} style={{ margin: "0 0 12px", fontSize: 12, color: textMute }}>
+            <p style={{ margin: "0 0 12px", fontSize: 12, color: textMute }}>
               Biggest spend: <strong style={{ color: textMain }}>₹{data.biggest.amount.toLocaleString("en-IN")}</strong> · {data.biggest.category}{data.biggest.note ? ` · ${data.biggest.note}` : ""} · {formatDate(data.biggest.date)}
             </p>
           )}
@@ -2447,12 +2350,81 @@ function TierMedal({ tier, size = 44 }) {
 // One card per money source: net worth first, then every bank account, every
 // credit card, cash and savings, and an "add" card at the end. Snaps card to
 // card on swipe; dots show (and jump to) the position.
+// Card colours. An account with no colour chosen gets one from its name: the
+// bank's familiar shade, or black/graphite for premium card names. It's only
+// a starting point; the account's edit form can change it.
+const CARD_FINISHES = {
+  navy:     { name:"Navy",      bg:"linear-gradient(125deg,#1F3B70 0%,#0F1E3D 55%,#1A3363 100%)", border:"#2D4C85", sub:"#B7C6E6", ink:"#F1F5FF" },
+  royal:    { name:"Royal blue",bg:"linear-gradient(125deg,#1E56B8 0%,#0E2D66 55%,#1A4BA0 100%)", border:"#2F68C8", sub:"#C5D6F5", ink:"#F2F6FF" },
+  maroon:   { name:"Maroon",    bg:"linear-gradient(125deg,#7A2E1E 0%,#3D1610 55%,#6A2A1C 100%)", border:"#8E4434", sub:"#F0C3B6", ink:"#FFF3EF" },
+  wine:     { name:"Wine",      bg:"linear-gradient(125deg,#8E1B2C 0%,#4A0B16 55%,#7C1726 100%)", border:"#A42E40", sub:"#F2C2CA", ink:"#FFF1F3" },
+  burgundy: { name:"Burgundy",  bg:"linear-gradient(125deg,#6E1A3A 0%,#36091B 55%,#5E1632 100%)", border:"#842A4C", sub:"#EDBFD0", ink:"#FFF0F5" },
+  red:      { name:"Red",       bg:"linear-gradient(125deg,#B3262E 0%,#5C0F14 55%,#9E2028 100%)", border:"#C23A42", sub:"#F6C6C8", ink:"#FFF2F2" },
+  plum:     { name:"Plum",      bg:"linear-gradient(125deg,#4A2C6E 0%,#24143A 55%,#3A2358 100%)", border:"#5A3E80", sub:"#D6C8F0", ink:"#F5F0FF" },
+  emerald:  { name:"Emerald",   bg:"linear-gradient(125deg,#14553F 0%,#082A1F 55%,#124A37 100%)", border:"#23694F", sub:"#B4E3CF", ink:"#F0FFF8" },
+  teal:     { name:"Teal",      bg:"linear-gradient(125deg,#11525C 0%,#082A30 55%,#0F4750 100%)", border:"#21666F", sub:"#B3DDE2", ink:"#F0FDFF" },
+  copper:   { name:"Copper",    bg:"linear-gradient(125deg,#8A5230 0%,#4A2A16 55%,#7A4828 100%)", border:"#9C6440", sub:"#F2D2B8", ink:"#FFF6EF" },
+  graphite: { name:"Graphite",  bg:"linear-gradient(125deg,#3A3A40 0%,#18181B 55%,#2C2C31 100%)", border:"#4A4A52", sub:"#C9C9CF", ink:"#F5F5F7" },
+  black:    { name:"Black",     bg:"linear-gradient(125deg,#1A1A1C 0%,#050506 55%,#141416 100%)", border:"#2A2A2E", sub:"#A9A9B0", ink:"#F5F5F7" },
+  rosegold: { name:"Rose gold", bg:"linear-gradient(125deg,#E8B8A8 0%,#B98272 50%,#E0A898 100%)", border:"#C9958A", sub:"#5A3329", ink:"#2A1712" },
+  ice:      { name:"Ice",       bg:"linear-gradient(125deg,#E6EEF6 0%,#B8C8D8 50%,#DCE6F0 100%)", border:"#A8B8C8", sub:"#34465A", ink:"#18232F" },
+};
+const CARD_FINISH_KEYS = Object.keys(CARD_FINISHES);
+const PREMIUM_HINTS = [
+  [/magnus|atlas|marquee|reserve|ultimate|metal/i, "graphite"],
+  [/regalia|infinia|diners\s*black|sapphiro|emeralde|wealth|select|signature|privilege|black|imperia|burgundy private|premier|elite/i, "black"],
+];
+const BANK_HINTS = [
+  [/\bsbi\b|state bank/i, "royal"], [/hdfc/i, "navy"], [/icici/i, "maroon"], [/axis/i, "burgundy"], [/kotak|811/i, "red"],
+  [/idfc/i, "wine"], [/indusind/i, "wine"], [/\byes\b/i, "royal"], [/\bpnb\b|punjab national/i, "maroon"], [/baroda|\bbob\b/i, "copper"],
+  [/canara/i, "teal"], [/union/i, "red"], [/\bau\b|au small/i, "copper"], [/federal/i, "navy"], [/\brbl\b/i, "navy"], [/hsbc/i, "red"],
+  [/standard chartered|\bsc\b/i, "teal"], [/citi/i, "royal"], [/amex|american express/i, "teal"], [/\bfi\b|jupiter|niyo/i, "plum"],
+  [/paytm/i, "royal"], [/onecard|one card/i, "graphite"], [/bandhan/i, "red"], [/indian bank|\bboi\b|bank of india/i, "navy"],
+];
+function guessFinish(name, kind) {
+  const n = String(name || "");
+  const prem = PREMIUM_HINTS.find(([re]) => re.test(n));
+  if (prem && kind === "credit") return prem[1];
+  const bank = BANK_HINTS.find(([re]) => re.test(n));
+  if (bank) return bank[1];
+  return kind === "credit" ? "plum" : "navy";
+}
+function finishOf(acc, kind) { return CARD_FINISHES[acc && acc.finish] || CARD_FINISHES[guessFinish(acc && acc.name, kind)]; }
+function CardChip({ size = 40 }) {
+  const id = useMemo(() => "chip" + Math.random().toString(36).slice(2, 8), []);
+  return (
+    <svg aria-hidden="true" width={size} height={size * 0.77} viewBox="0 0 44 34" style={{ display:"block",flexShrink:0 }}>
+      <defs><linearGradient id={id} x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#F3DB8A"/><stop offset="0.5" stopColor="#C9A24A"/><stop offset="1" stopColor="#E8CD7A"/></linearGradient></defs>
+      <rect x="0.5" y="0.5" width="43" height="33" rx="7" fill={`url(#${id})`} stroke="#8C6B22" strokeOpacity="0.5"/>
+      <path d="M0.5 11.5h13M0.5 22.5h13M30.5 11.5h13M30.5 22.5h13M13.5 0.5v33M30.5 0.5v33M13.5 17h17" stroke="#8C6B22" strokeOpacity="0.55" fill="none"/>
+    </svg>
+  );
+}
+function TapIcon({ color, size = 24 }) {
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round" style={{ display:"block",flexShrink:0 }}><path d="M7.5 8.5a5 5 0 0 1 0 7"/><path d="M11 6a9 9 0 0 1 0 12"/><path d="M14.5 3.5a13 13 0 0 1 0 17"/></svg>;
+}
+// Shown in an account's edit form only (not when adding), so the preset stays
+// out of the way unless someone wants to change it.
+function FinishPicker({ value, onChange, kind, name, textMute }) {
+  const current = value || guessFinish(name, kind);
+  return (
+    <div style={{ margin:"4px 0 10px" }}>
+      <p style={{ margin:"0 0 8px",fontSize:11,color:textMute }}>Card colour</p>
+      <div style={{ display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))",gap:8 }}>
+        {CARD_FINISH_KEYS.map(k => { const f = CARD_FINISHES[k]; const on = current === k; return (
+          <button key={k} type="button" onClick={() => onChange(k)} aria-label={f.name} aria-pressed={on} title={f.name}
+            style={{ height:30,borderRadius:7,background:f.bg,border:`1px solid ${f.border}`,cursor:"pointer",boxShadow:on ? `0 0 0 2px rgba(0,0,0,0.6), 0 0 0 4px ${f.sub}` : "none",padding:0 }}/>
+        ); })}
+      </div>
+    </div>
+  );
+}
 const BANK_FINISHES = [
   { bg:"linear-gradient(125deg,#2A3756 0%,#141C30 55%,#202B47 100%)", border:"#36446A", sub:"#AEB8D0" },
   { bg:"linear-gradient(125deg,#3B2550 0%,#1E1230 55%,#33204A 100%)", border:"#4E3468", sub:"#CBB8E0" },
   { bg:"linear-gradient(125deg,#1F4650 0%,#0F262C 55%,#1B3E46 100%)", border:"#2C5A66", sub:"#A9D3DC" },
 ];
-function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, retroInk, retroShadow, masked, onPeek }) {
+function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, retroInk, retroShadow, masked, onPeek, panel }) {
   // Press and hold a card to see its amounts for a few seconds while they're
   // hidden. A hold doesn't also open the card.
   const holdRef = useRef({ t: null, held: false });
@@ -2526,37 +2498,38 @@ function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, 
         </div>
       </>),
     }; }
-    if (it.kind === "bank") { const f = BANK_FINISHES[it.finish % BANK_FINISHES.length]; return {
-      style:{ background:f.bg, border:`1px solid ${f.border}`, color:"#F5F5F7" },
+    if (it.kind === "bank" || it.kind === "credit") { const f = it.face; const credit = it.kind === "credit";
+      const used = credit && it.limit > 0 ? Math.min(100, Math.round((it.amount / it.limit) * 100)) : 0;
+      return {
+      style:{ background:f.bg, border:`1px solid ${f.border}`, color:f.ink, borderRadius:18, position:"relative", overflow:"hidden" },
       body:(<>
-        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8 }}>
+        <span aria-hidden="true" style={{ position:"absolute",right:-60,top:-80,width:220,height:220,borderRadius:"50%",background:"rgba(255,255,255,0.05)",pointerEvents:"none" }}/>
+        <span aria-hidden="true" style={{ position:"absolute",right:-20,bottom:-110,width:240,height:240,borderRadius:"50%",background:"rgba(255,255,255,0.035)",pointerEvents:"none" }}/>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8,position:"relative" }}>
           <div style={{ minWidth:0 }}>
-            <p style={{ ...lab,color:f.sub }}>Bank{it.isDefault ? " · Default" : ""}</p>
-            <p style={{ margin:"4px 0 0",fontSize:16,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{it.title}</p>
+            <p style={{ margin:0,fontSize:16,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{it.title}</p>
+            <p style={{ margin:"2px 0 0",fontSize:11,color:f.sub }}>{credit ? (it.amount > 0 ? `Bill due ${formatDate(it.due)}` : "No dues") : (it.isDefault ? "Default · pays first" : "Bank account")}</p>
           </div>
-          {icon("M8.5 8.5a5 5 0 0 1 0 7M12 5a10 10 0 0 1 0 14M15.5 2a15 15 0 0 1 0 20", f.sub)}
+          <span style={{ fontSize:10,fontWeight:700,letterSpacing:"0.18em",color:f.sub }}>{credit ? "CREDIT" : "DEBIT"}</span>
         </div>
-        <div><p style={{ margin:0,fontSize:11,color:f.sub }}>Available balance</p><p className={mny} style={big}>{fmt(it.amount)}</p></div>
-        <p style={{ margin:0,fontSize:11,color:f.sub }}>Tap to manage accounts</p>
-      </>),
-    }; }
-    if (it.kind === "credit") { const used = it.limit > 0 ? Math.min(100, Math.round((it.amount / it.limit) * 100)) : 0; return {
-      style:{ background:"linear-gradient(125deg,#1C1C20 0%,#0D0D0F 60%,#232327 100%)", border:"1px solid #303036", color:"#F5F5F7" },
-      body:(<>
-        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8 }}>
-          <div style={{ minWidth:0 }}>
-            <p style={{ ...lab,color:"#9A9AA3" }}>Credit card</p>
-            <p style={{ margin:"4px 0 0",fontSize:16,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{it.title}</p>
+        <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",position:"relative" }}><CardChip size={40}/><TapIcon color={f.sub} size={26}/></div>
+        <div style={{ position:"relative" }}>
+          <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-end",gap:8 }}>
+            <div style={{ minWidth:0 }}>
+              <p style={{ margin:0,fontSize:11,color:f.sub }}>{credit ? "Outstanding" : "Balance"}</p>
+              <p className={mny} style={{ margin:"3px 0 0",fontSize:20,fontWeight:600,letterSpacing:"-0.01em" }}>{fmt(it.amount)}</p>
+            </div>
+            <div style={{ textAlign:"right" }}>
+              {it.last4 && <p style={{ margin:0,fontSize:12,letterSpacing:"0.16em",color:f.sub }}>•••• {it.last4}</p>}
+              {!credit && it.holder && <p style={{ margin:"3px 0 0",fontSize:11,letterSpacing:"0.14em",color:f.sub,textTransform:"uppercase" }}>{it.holder}</p>}
+            </div>
           </div>
-          {chip}
-        </div>
-        <div>
-          <p style={{ margin:0,fontSize:11,color:"#9A9AA3" }}>{it.amount > 0 ? `Outstanding · due ${formatDate(it.due)}` : "No dues"}</p>
-          <p className={mny} style={{ ...big,color:it.amount > 0 ? "#FF8A7A" : "#6EE7B7" }}>{fmt(it.amount)}</p>
-        </div>
-        <div>
-          <div style={{ height:4,borderRadius:4,background:"#2A2A2F" }}><div style={{ width:`${used}%`,height:4,borderRadius:4,background:"#FF8A7A" }}/></div>
-          <p className={mny} style={{ margin:"6px 0 0",fontSize:11,color:"#9A9AA3" }}>{fmt(Math.max(0, it.limit - it.amount))} available of {fmt(it.limit)}</p>
+          {credit && it.limit > 0 && (
+            <div style={{ display:"flex",alignItems:"center",gap:8,marginTop:8 }}>
+              <span style={{ flex:1,height:4,borderRadius:2,background:"rgba(255,255,255,0.16)",overflow:"hidden" }}><span style={{ display:"block",width:`${used}%`,height:"100%",background:f.sub }}/></span>
+              <span style={{ fontSize:10,color:f.sub }}>{used}% of limit used</span>
+            </div>
+          )}
         </div>
       </>),
     }; }
@@ -2602,11 +2575,13 @@ function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, 
         aria-label="Your accounts and cards. Swipe, or use the arrow keys, to see the next one."
         style={{ display:"flex",gap:12,overflowX:"auto",scrollSnapType:"x mandatory",scrollPaddingLeft:16,margin:"0 -16px",padding:"2px 16px 12px" }}>
         {items.map(it => {
+          if (it.kind === "summary") return <SummaryPanel key={it.key} it={it} mny={mny} masked={masked} panel={panel} textMain={textMain} textMute={textMute} border={border} accent={accent}
+            retroInk={retroInk} retroShadow={retroShadow} onHoldStart={holdStart} onHoldEnd={holdEnd}/>;
           const f = face(it);
           return (
             <button key={it.key} onClick={() => { if (holdRef.current.held) { holdRef.current.held = false; return; } onOpen(it); }} aria-label={it.aria}
               onPointerDown={holdStart} onPointerUp={holdEnd} onPointerLeave={holdEnd} onPointerCancel={holdEnd} onContextMenu={e => { if (masked) e.preventDefault(); }}
-              style={{ flex:"0 0 min(400px, calc(100% - 28px))",scrollSnapAlign:"start",height:196,borderRadius:22,padding:20,boxSizing:"border-box",
+              style={{ flex:"0 0 min(400px, calc(100% - 28px))",scrollSnapAlign:"start",aspectRatio:"85.6 / 54",minHeight:196,maxHeight:250,alignSelf:"center",borderRadius:22,padding:"18px 20px",boxSizing:"border-box",
                 display:"flex",flexDirection:"column",justifyContent:"space-between",textAlign:"left",cursor:"pointer",border:"none",
                 boxShadow:it.kind === "add" ? "none" : "0 10px 24px rgba(0,0,0,0.35)",fontFamily:"inherit",...f.style,
                 // Retro: same faces, with the outlined, hard-shadow look
@@ -2623,6 +2598,91 @@ function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, 
             <span style={{ display:"block",width:i === idx ? 18 : 6,height:6,borderRadius:3,background:i === idx ? (retroInk ? accent : textMain) : textMute,opacity:i === idx ? 1 : 0.45,transition:"width 0.2s" }}/>
           </button>
         ))}
+      </div>
+    </div>
+  );
+}
+
+// ── Summary panel: what you spent, not a payment card ──────────────────────
+function SummaryPanel({ it, mny, masked, panel, textMain, textMute, border, accent, retroInk, retroShadow, onHoldStart, onHoldEnd }) {
+  const s = it.data, mode = it.mode;
+  const view = mode === "week" ? s.week : mode === "month" ? s.month : s.today;
+  const good = panel.dark ? "#6EE7B7" : "#0B7A55", warn = panel.dark ? "#FBBF24" : "#B45309";
+  const maxBar = Math.max(1, ...s.bars.map(b => b.v));
+  const r = 18, C = 2 * Math.PI * r;
+  return (
+    <div role="group" aria-label="Spending summary"
+      style={{ flex:"0 0 min(400px, calc(100% - 28px))",scrollSnapAlign:"start",borderRadius:retroInk ? 0 : 24,padding:"14px 16px",boxSizing:"border-box",
+        background:panel.cardBg,border:retroInk ? `2.5px solid ${retroInk}` : `1px solid ${border}`,boxShadow:retroInk ? `5px 5px 0 0 ${retroShadow || retroInk}` : "none",
+        display:"flex",flexDirection:"column",gap:11,color:textMain,textAlign:"left" }}>
+      <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",gap:8 }}>
+        <div role="tablist" aria-label="Period" style={{ display:"flex",gap:2,padding:2,borderRadius:99,background:panel.subbg }}>
+          {[["today","Today"],["week","Week"],["month","Month"]].map(([k, l]) => (
+            <button key={k} role="tab" aria-selected={mode === k} onClick={() => { haptic(5); it.onMode(k); }}
+              style={{ fontSize:11,fontWeight:600,padding:"5px 10px",borderRadius:99,border:"none",cursor:"pointer",fontFamily:"inherit",background:mode === k ? textMain : "transparent",color:mode === k ? panel.cardBg : textMute }}>{l}</button>
+          ))}
+        </div>
+        <div style={{ display:"flex",alignItems:"center",gap:6 }}>
+          {it.streak && it.streak.count > 0 && (
+            <button onClick={() => { haptic(5); it.streak.open(); }} aria-label={`${it.streak.count}-day logging streak`}
+              style={{ display:"flex",alignItems:"center",gap:4,height:24,padding:"0 9px 0 7px",borderRadius:99,background:"rgba(245,163,92,0.14)",border:"none",color:"#F5A35C",fontSize:11,fontWeight:700,cursor:"pointer",fontFamily:"inherit" }}>
+              <Glyph d={ICON_PATHS.flame} size={13} width={2}/>{it.streak.count}
+            </button>
+          )}
+          <span style={{ fontSize:10,fontWeight:700,letterSpacing:"0.16em",padding:"4px 9px",borderRadius:99,background:it.tierCard,color:it.tierInk }}>{it.tierName.toUpperCase()}</span>
+        </div>
+      </div>
+      <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-end",gap:12 }}>
+        <div style={{ minWidth:0 }}>
+          <div style={{ display:"flex",alignItems:"baseline",gap:8,flexWrap:"wrap" }}>
+            <p style={{ margin:0,fontSize:32,fontWeight:600,letterSpacing:"-0.03em",lineHeight:1 }}>₹{Math.round(view.spent).toLocaleString("en-IN")}</p>
+            {view.ref && <span style={{ fontSize:11,color:textMute }}>{view.ref}</span>}
+          </div>
+          {view.left != null && (
+            <p style={{ margin:"7px 0 0",fontSize:13,fontWeight:600,color:view.left >= 0 ? good : warn }}>
+              {view.left >= 0 ? `₹${Math.round(view.left).toLocaleString("en-IN")} left ${view.leftLabel}` : `₹${Math.round(-view.left).toLocaleString("en-IN")} over ${view.overLabel}`}
+            </p>
+          )}
+          {view.top && <span style={{ display:"inline-block",marginTop:8,fontSize:10,fontWeight:600,padding:"3px 8px",borderRadius:99,background:`${view.topColor}22`,color:view.topColor }}>Mostly {view.top}</span>}
+        </div>
+        <div aria-hidden="true" style={{ display:"flex",gap:5,alignItems:"flex-end" }}>
+          {s.bars.map((b, k) => (
+            <div key={k} style={{ display:"flex",flexDirection:"column",alignItems:"center",gap:4 }}>
+              <span style={{ width:9,height:40,display:"flex",alignItems:"flex-end" }}>
+                <span style={{ display:"block",width:9,height:b.future ? 3 : Math.max(3, Math.round(b.v / maxBar * 40)),borderRadius:3,
+                  background:b.future ? panel.subbg : b.today ? good : (s.dayShare > 0 && b.v > s.dayShare * 1.5 ? warn : (panel.dark ? "#55555C" : "#B8B8C0")) }}/>
+              </span>
+              <span style={{ fontSize:9,fontWeight:b.today ? 700 : 400,color:b.today ? textMain : textMute }}>{b.label}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      {it.nudge && (
+        <div style={{ display:"flex",alignItems:"center",flexWrap:"wrap",gap:"8px 10px",padding:"9px 10px 9px 12px",borderRadius:retroInk ? 0 : 14,background:panel.subbg,border:`1px solid ${border}` }}>
+          <div style={{ flex:it.nudge.kind === "yesterday" ? "1 1 100%" : 1,minWidth:0 }}>
+            <p style={{ margin:0,fontSize:12,fontWeight:600 }}>{it.nudge.kind === "today" ? "Nothing logged today" : "Yesterday: nothing logged"}</p>
+            <p style={{ margin:"1px 0 0",fontSize:11,color:textMute }}>{it.nudge.kind === "today" ? (it.nudge.count > 0 ? `Keeps your ${it.nudge.count}-day streak going` : "Spent nothing? Mark it") : "Fix it and keep your shield"}</p>
+          </div>
+          {it.nudge.kind === "yesterday" && <button onClick={() => { haptic(6); it.nudge.onAdd(); }} style={{ flex:1,height:32,padding:"0 10px",borderRadius:retroInk ? 0 : 10,background:"none",border:`1px solid ${border}`,color:textMain,fontSize:12,cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap" }}>Add spends</button>}
+          <button onClick={() => { haptic([10,30,10]); it.nudge.onNoSpend(); }} style={{ flex:it.nudge.kind === "yesterday" ? 1 : "none",height:32,padding:"0 10px",borderRadius:retroInk ? 0 : 10,background:accent,border:"none",color:onAccent(accent),fontSize:12,fontWeight:600,cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap" }}>{it.nudge.kind === "today" ? "No-spend day" : "Nothing spent"}</button>
+        </div>
+      )}
+      <div style={{ height:1,background:border }}/>
+      <div style={{ display:"flex",alignItems:"center",gap:12 }}
+        onPointerDown={onHoldStart} onPointerUp={onHoldEnd} onPointerLeave={onHoldEnd} onPointerCancel={onHoldEnd} onContextMenu={e => { if (masked) e.preventDefault(); }}>
+        <svg aria-hidden="true" width="38" height="38" viewBox="0 0 46 46" style={{ flexShrink:0 }}>
+          <circle cx="23" cy="23" r={r} fill="none" stroke={panel.subbg} strokeWidth="5"/>
+          {s.budget > 0 && <circle cx="23" cy="23" r={r} fill="none" stroke={s.pctBudget > s.pctMonth + 5 ? warn : accent} strokeWidth="5" strokeLinecap="round" strokeDasharray={`${(C * Math.min(100, s.pctBudget) / 100).toFixed(1)} ${C.toFixed(1)}`} transform="rotate(-90 23 23)"/>}
+          <line x1="23" y1="3" x2="23" y2="10" stroke={textMain} strokeWidth="2" transform={`rotate(${Math.round(s.pctMonth * 3.6)} 23 23)`}/>
+        </svg>
+        <div style={{ flex:1,minWidth:0 }}>
+          <p style={{ margin:0,fontSize:12,fontWeight:600 }}>{s.budget > 0 ? `${s.pctBudget}% of budget` : "No monthly budget set"}</p>
+          <p style={{ margin:"1px 0 0",fontSize:11,color:textMute }}>Day {s.day} of {s.dim}{s.budget > 0 ? (s.pctBudget > s.pctMonth + 5 ? " · ahead of pace" : " · on track") : ""}</p>
+        </div>
+        <div style={{ textAlign:"right" }}>
+          <p style={{ margin:0,fontSize:10,fontWeight:600,letterSpacing:"0.12em",color:textMute }}>USABLE{masked ? " · HOLD" : ""}</p>
+          <p className={mny} style={{ margin:"2px 0 0",fontSize:14,fontWeight:600 }}>₹{Math.round(s.usable).toLocaleString("en-IN")}</p>
+        </div>
       </div>
     </div>
   );
@@ -2645,7 +2705,7 @@ function RecentCard({ expenses, today, getCatAccent, sourceName, onSeeAll, onEdi
       <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 0 6px" }}>
         <div style={{ display:"flex",alignItems:"baseline",gap:8 }}>
           <p style={{ margin:0,fontSize:13,fontWeight:600,color:textMain }}>Recent</p>
-          <p className={mny} style={{ margin:0,fontSize:11,color:textMute }}>₹{weekTotal.toLocaleString("en-IN")} this week</p>
+          <p style={{ margin:0,fontSize:11,color:textMute }}>₹{weekTotal.toLocaleString("en-IN")} this week</p>
         </div>
         <button onClick={onSeeAll} style={{ display:"flex",alignItems:"center",gap:2,fontSize:12,color:retroLine ? textMain : textMute,fontWeight:retroLine ? 700 : 400,background:"none",border:"none",borderBottom:retroLine ? `2px solid ${linkAccent}` : "none",cursor:"pointer",minHeight:32,padding:0 }}>
           See all<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6"/></svg>
@@ -2675,11 +2735,11 @@ function RecentCard({ expenses, today, getCatAccent, sourceName, onSeeAll, onEdi
                     {sourceName(e.paySource || "bank") || "Bank"}
                   </span>
                   <span style={{ fontSize:11,color:textMute,whiteSpace:"nowrap" }}>{when(e.date)}</span>
-                  {Number(e.refunded) > 0 && <span className={mny} style={{ fontSize:10,fontWeight:600,color:"#16a34a",background:"rgba(22,163,74,0.12)",borderRadius:99,padding:"2px 7px",whiteSpace:"nowrap" }}>↩ ₹{Number(e.refunded).toLocaleString("en-IN")}</span>}
+                  {Number(e.refunded) > 0 && <span style={{ fontSize:10,fontWeight:600,color:"#16a34a",background:"rgba(22,163,74,0.12)",borderRadius:99,padding:"2px 7px",whiteSpace:"nowrap" }}>↩ ₹{Number(e.refunded).toLocaleString("en-IN")}</span>}
                 </span>
               </span>
               <span style={{ textAlign:"right",flexShrink:0 }}>
-                <span className={mny} style={{ display:"block",fontSize:15,fontWeight:600,letterSpacing:"-0.01em" }}>−₹{e.amount.toLocaleString("en-IN")}</span>
+                <span style={{ display:"block",fontSize:15,fontWeight:600,letterSpacing:"-0.01em" }}>−₹{e.amount.toLocaleString("en-IN")}</span>
                 <span style={{ display:"block",marginTop:3,fontSize:11,color:retroLine ? textMute : c }}>{e.category}</span>
               </span>
             </button>
@@ -3038,6 +3098,8 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
   const [billDay, setBillDay] = useState("1");
   const [dueDay, setDueDay] = useState("20");
   const [reward, setReward] = useState("");
+  const [cardLast4, setCardLast4] = useState("");
+  const [cardFinish, setCardFinish] = useState("");
   const [payId, setPayId] = useState(null);
   const [payAmt, setPayAmt] = useState("");
   const [paySrc, setPaySrc] = useState("cash");
@@ -3060,7 +3122,7 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusCardId]);
 
-  function resetForm() { setName(""); setLimit(""); setOpening(""); setBillDay("1"); setDueDay("20"); setReward(""); setEditId(null); setShowForm(false); }
+  function resetForm() { setName(""); setLimit(""); setOpening(""); setBillDay("1"); setDueDay("20"); setReward(""); setCardLast4(""); setCardFinish(""); setEditId(null); setShowForm(false); }
   function saveCard() {
     const lim = Number(limit);
     const open = String(opening).trim() === "" ? 0 : Number(opening);
@@ -3073,7 +3135,8 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
     if (editId) {
       // Editing "current outstanding" is a manual correction (e.g. to match the
       // bank's app) - it doesn't touch any bank balance.
-      setCards(prev => prev.map(c => c.id !== editId ? c : { ...c, name:name.trim(), limit:lim, outstanding:open, billDay:bd, dueDay:dd, rewardRate:rr }));
+      const l4 = /^\d{4}$/.test(cardLast4) ? cardLast4 : "";
+      setCards(prev => prev.map(c => c.id !== editId ? c : { ...c, name:name.trim(), limit:lim, outstanding:open, billDay:bd, dueDay:dd, rewardRate:rr, last4:l4, finish:cardFinish || c.finish || "" }));
       showToast("Card updated!");
     } else {
       setCards(prev => [...prev, { id:uid(), name:name.trim(), limit:lim, outstanding:open, billDay:bd, dueDay:dd, rewardRate:rr, payments:[], minMetMonths:[] }]);
@@ -3083,7 +3146,7 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
   }
   function editCard(c) {
     setEditId(c.id); setName(c.name); setLimit(String(c.limit)); setOpening(String(c.outstanding));
-    setBillDay(String(c.billDay)); setDueDay(String(c.dueDay)); setReward(c.rewardRate ? String(c.rewardRate) : ""); setShowForm(true);
+    setBillDay(String(c.billDay)); setDueDay(String(c.dueDay)); setReward(c.rewardRate ? String(c.rewardRate) : ""); setCardLast4(c.last4 || ""); setCardFinish(c.finish || ""); setShowForm(true);
   }
   function deleteCard(c) {
     // Removing a card with money still owed would make that debt vanish from
@@ -3136,6 +3199,10 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
               <div><p style={{ margin:"0 0 4px",fontSize:11,color:textMute }}>Payment due day (1–28)</p><input type="number" inputMode="numeric" value={dueDay} onChange={e => setDueDay(e.target.value)} min="1" max="28" style={inputStyle}/></div>
             </div>
             <input type="number" inputMode="decimal" value={reward} onChange={e => setReward(e.target.value)} placeholder="Rewards / cashback % (optional, e.g. 1.5)" style={{ ...inputStyle,marginBottom:6 }}/>
+            {editId && <>
+              <input value={cardLast4} onChange={e => setCardLast4(e.target.value.replace(/\D/g, "").slice(0, 4))} inputMode="numeric" placeholder="Last 4 digits (optional)" aria-label="Last 4 digits" style={{ ...inputStyle,marginBottom:8 }}/>
+              <FinishPicker value={cardFinish} onChange={setCardFinish} kind="credit" name={name} textMute={textMute}/>
+            </>}
             <p style={{ margin:"0 0 10px",fontSize:10,color:textMute }}>Reminder shows 3 days before the due date. Spend on this card by picking it under "Pay from" when you add an expense.</p>
             <div style={{ display:"flex",gap:8 }}>
               <button onClick={saveCard} style={{ ...btnPrimary,flex:1 }}>{editId ? "Update" : "Add Card"}</button>
@@ -3576,7 +3643,7 @@ export default function App() {
   // every launch; the eye button or holding a card shows them.
   const [hideOnOpen, setHideOnOpen] = useState(() => storageGet(KEYS.HIDE_ON_OPEN, true) !== false);
   useEffect(() => { storageSet(KEYS.HIDE_ON_OPEN, hideOnOpen); }, [hideOnOpen]);
-  const [hideAmounts, setHideAmounts] = useState(() => storageGet(KEYS.HIDE_ON_OPEN, true) !== false ? true : storageGet(KEYS.PRIVACY, false));
+  const [hideAmounts, setHideAmounts] = useState(() => storageGet(KEYS.HIDE_ON_OPEN, true) !== false ? true : storageGet(KEYS.PRIVACY, true));
   const [peeking, setPeeking] = useState(false);
   const peekTimer = useRef(null);
   function peek() { setPeeking(true); clearTimeout(peekTimer.current); peekTimer.current = setTimeout(() => setPeeking(false), 10000); }
@@ -3596,7 +3663,17 @@ export default function App() {
     if (!p.find(c => c.name==="Others")) p = [...p, { name:"Others", colorIdx: p.length%CAT_PALETTE.length, excludeFromBudget:false }];
     return sortCategories(p);
   });
-  const [streak, setStreak] = useState(() => sanitizeStreak(storageGet(KEYS.STREAK, EMPTY_STREAK)));
+  // No-spend days. First run on this version: days the old streak counted that
+  // have no expenses (and weren't freeze days) become no-spend days.
+  const [noSpendDays, setNoSpendDays] = useState(() => {
+    const saved = storageGet(KEYS.NOSPEND, null);
+    if (Array.isArray(saved)) return [...new Set(saved.filter(isDateStr))].sort();
+    const old = sanitizeStreak(storageGet(KEYS.STREAK, EMPTY_STREAK));
+    const used = new Set(asArray(asObject(storageGet(KEYS.SHIELD, null)).usedDates));
+    const spentOn = new Set(asArray(storageGet(KEYS.EXPENSES, [])).map(e => e && e.date));
+    return old.loggedDates.filter(d => isDateStr(d) && !spentOn.has(d) && !used.has(d)).sort();
+  });
+  const legacyBest = useMemo(() => sanitizeStreak(storageGet(KEYS.STREAK, EMPTY_STREAK)).longestStreak || 0, []);
   const [recurring, setRecurring] = useState(() => sanitizeRecurring(storageGet(KEYS.RECURRING, [])));
   const [pot, setPot] = useState(() => sanitizePot(storageGet(KEYS.POT, DEFAULT_POT), DEFAULT_POT));
   const [banks, setBanks] = useState(() => sanitizeBanks(storageGet(KEYS.BANKS, null)));
@@ -3606,21 +3683,12 @@ export default function App() {
   const [avatarId, setAvatarId] = useState(() => storageGet(KEYS.AVATAR, "initials"));
   const [notifLog, setNotifLog] = useState(() => asArray(storageGet(KEYS.NOTIF_LOG, [])));
   const [goals, setGoals] = useState(() => sanitizeGoals(storageGet(KEYS.GOALS, [])));
-  // Streak freeze state
-  const [shieldState, setShieldState] = useState(() => {
-    const s = asObject(storageGet(KEYS.SHIELD, null));
-    return {
-      usedThisMonth: Math.max(0, asNumber(s.usedThisMonth, 0)),
-      lastResetMonth: typeof s.lastResetMonth === "string" ? s.lastResetMonth : "",
-      usedDates: asArray(s.usedDates).filter(d => typeof d === "string"),
-    };
-  });
 
   // Persist all core data
   useEffect(() => { storageSetDebounced(KEYS.EXPENSES, expenses); }, [expenses]);
   useEffect(() => { storageSetDebounced(KEYS.BUDGET, budget); }, [budget]);
   useEffect(() => { storageSetDebounced(KEYS.CATEGORIES, categories); }, [categories]);
-  useEffect(() => { storageSetDebounced(KEYS.STREAK, streak); }, [streak]);
+  useEffect(() => { storageSet(KEYS.NOSPEND, noSpendDays); }, [noSpendDays]);
   useEffect(() => { storageSetDebounced(KEYS.RECURRING, recurring); }, [recurring]);
   useEffect(() => { storageSetDebounced(KEYS.POT, pot); }, [pot]);
   useEffect(() => { storageSetDebounced(KEYS.BANKS, banks); }, [banks]);
@@ -3630,7 +3698,6 @@ export default function App() {
   useEffect(() => { storageSet(KEYS.AVATAR, avatarId); }, [avatarId]);
   useEffect(() => { storageSetDebounced(KEYS.NOTIF_LOG, notifLog); }, [notifLog]);
   useEffect(() => { storageSetDebounced(KEYS.GOALS, goals); }, [goals]);
-  useEffect(() => { storageSet(KEYS.SHIELD, shieldState); }, [shieldState]);
 
   // ── Form state (Add Expense) ──────────────────────────────────────────────
   const [amount, setAmount] = useState("");
@@ -3720,6 +3787,8 @@ export default function App() {
   });
   const [showBankManager, setShowBankManager] = useState(false);
   const [bankFormName, setBankFormName] = useState("");
+  const [bankFormLast4, setBankFormLast4] = useState("");
+  const [bankFormFinish, setBankFormFinish] = useState("");
   const [bankFormBalance, setBankFormBalance] = useState("");
   const [bankEditId, setBankEditId] = useState(null);
   const [budgetInput, setBudgetInput] = useState("");
@@ -4052,44 +4121,30 @@ export default function App() {
     );
   }
 
-  // ── Streak helpers ────────────────────────────────────────────────────────
-  const todayLogged = streak.loggedDates.includes(today);
-  function logDay(dateStr) {
-    setStreak(prev => updateStreak(prev, dateStr));
+  // ── Streak ────────────────────────────────────────────────────────────────
+  const streakInfo = useMemo(() => computeStreak(new Set(expenses.map(e => e.date)), new Set(noSpendDays), today), [expenses, noSpendDays, today]);
+  const bestStreak = Math.max(legacyBest, streakInfo.longest);
+  const yesterdayStr = useMemo(() => addDaysStr(today, -1), [today]);
+  const hourIST = nowIST().getHours();
+  const NO_SPEND_FROM = 19;   // 7 pm: today can be marked no-spend from here
+  // An expense always wins: a no-spend mark on a day that now has spends goes.
+  useEffect(() => {
+    const spentOn = new Set(expenses.map(e => e.date));
+    setNoSpendDays(p => p.some(d => spentOn.has(d)) ? p.filter(d => !spentOn.has(d)) : p);
+  }, [expenses]);
+  function markNoSpend(d) {
+    if (!isDateStr(d) || d > today) return;
+    if (expenses.some(e => e.date === d)) { showToast("That day already has spends."); return; }
+    if (d === today && nowIST().getHours() < NO_SPEND_FROM) { showToast("You can mark today as no-spend from 7 pm."); return; }
+    setNoSpendDays(p => p.includes(d) ? p : [...p, d].sort());
+    showToast(d === today ? "Today marked as no-spend" : `${formatDate(d)} marked as no-spend`);
   }
-  function logNoSpend() {
-    if (todayLogged) { showToast("Already logged!"); return; }
-    logDay(today); showToast("No-spend day logged! ");
-  }
-
-  // ── Streak freeze system ───────────────────────────────────────────────────
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const freezeData = useMemo(() => getFreezeData(shieldState), [shieldState, today]);
-
-  const yesterdayStr = useMemo(() => { const d = new Date(today + "T00:00:00"); d.setDate(d.getDate() - 1); return ymd(d); }, [today]);
-  const dayBeforeStr = useMemo(() => { const d = new Date(today + "T00:00:00"); d.setDate(d.getDate() - 2); return ymd(d); }, [today]);
-  // A freeze covers a missed yesterday, and only when that actually saves a
-  // streak (the day before was logged). Using one on "today" - the old
-  // behaviour - was just the same as logging a no-spend day.
-  const freezeTarget = !streak.loggedDates.includes(yesterdayStr) && streak.loggedDates.includes(dayBeforeStr) ? yesterdayStr : null;
-  const canFreeze = !!freezeTarget && freezeData.available > 0;
-  // The stored count only changes when something is logged, so a streak that
-  // lapsed days ago kept showing its old number. Show 0 once it's broken -
-  // unless yesterday can still be rescued with a freeze.
-  const sinceLast = streak.lastDate ? daysBetween(streak.lastDate, today) : Infinity;
-  const streakAlive = sinceLast <= 1 || (sinceLast === 2 && canFreeze);
-  const displayStreak = streakAlive ? streak : { ...streak, count: 0 };
-  const freezeHint = canFreeze ? `Missed ${formatDate(yesterdayStr)}? Use a freeze to keep your streak going.` : "";
-
-  function activateFreeze() {
-    if (freezeData.available <= 0) { showToast("No freeze tokens - you earn one every 7 days "); return; }
-    if (!freezeTarget) { showToast("Freezes cover a missed yesterday - nothing to protect right now."); return; }
-    const { currentMonth } = freezeData;
-    const usedThisMonth = shieldState.lastResetMonth === currentMonth ? (shieldState.usedThisMonth || 0) : 0;
-    setShieldState({ usedThisMonth: usedThisMonth + 1, lastResetMonth: currentMonth, usedDates: [...(shieldState.usedDates || []), freezeTarget].slice(-60) });
-    setStreak(prev => updateStreak(prev, freezeTarget));
-    showToast(`Freeze used on ${formatDate(freezeTarget)} - streak kept. ${freezeData.available - 1} left this month.`);
-  }
+  function unmarkNoSpend(d) { setNoSpendDays(p => p.filter(x => x !== d)); showToast("No-spend mark removed"); }
+  function addSpendsFor(d) { setDate(d); setTab("scanvoice"); window.scrollTo({ top:0, behavior:"smooth" }); showToast(`Adding for ${formatDate(d)}`); }
+  const [showStreakSheet, setShowStreakSheet] = useState(false);
+  // What to nudge about: tonight's empty day, or an empty yesterday you can still fix.
+  const streakNudge = !streakInfo.todayLogged && hourIST >= NO_SPEND_FROM ? "today"
+    : (streakInfo.status[yesterdayStr] === "missed" || streakInfo.status[yesterdayStr] === "shielded") ? "yesterday" : null;
 
   // ── Period selector state (Expenses tab) ─────────────────────────────────
   // Compute currentYM inline so useState initializer can use it directly
@@ -4361,7 +4416,7 @@ export default function App() {
   function dismissReminder(id) { setDismissedMap(p => ({ ...p, [id]: today })); }
 
   // ── Alerts: things to act on, and heads-ups ───────────────────────────────
-  const ALERT_DEFAULTS = { bills:true, cards:true, limits:true, pace:true, salary:true, backup:true };
+  const ALERT_DEFAULTS = { bills:true, cards:true, limits:true, pace:true, salary:true, backup:true, logging:true };
   const [alertPrefs, setAlertPrefs] = useState(() => ({ ...ALERT_DEFAULTS, ...asObject(storageGet(KEYS.ALERT_PREFS, {})) }));
   useEffect(() => { storageSet(KEYS.ALERT_PREFS, alertPrefs); }, [alertPrefs]);
   const [notifView, setNotifView] = useState("list");
@@ -4449,7 +4504,8 @@ export default function App() {
         const raw = String(bankFormBalance).trim();
         const parsed = Number(raw);
         const balance = raw !== "" && Number.isFinite(parsed) && parsed >= 0 ? parsed : bk.balance;
-        return { ...bk, name: bankFormName.trim(), balance };
+        const last4 = /^\d{4}$/.test(String(bankFormLast4).trim()) ? String(bankFormLast4).trim() : "";
+        return { ...bk, name: bankFormName.trim(), balance, last4, finish: bankFormFinish || bk.finish || "" };
       }));
       showToast("Bank updated!");
     } else {
@@ -4560,7 +4616,6 @@ export default function App() {
               ? `Added · over ${srcName}'s limit (₹${currentBal.toLocaleString("en-IN")} was available)`
               : `Added · only ₹${currentBal.toLocaleString("en-IN")} was in ${srcName}`)
           : card ? `Added · charged to ${srcName}` : `Added · deducted from ${srcName}`));
-      logDay(date);
     }
     setTab("home");
     resetExpenseForm();
@@ -4617,7 +4672,7 @@ export default function App() {
     setRecurring(p => p.map(item => item.id!==r.id ? item : { ...item, nextDue, lastPaidFor: dueNow, paid:[...(item.paid||[]), pd].slice(-36) }));
     chargeSource(src, r.amount);
     setDismissedMap(prev => { const n={...prev}; delete n[r.id]; return n; });
-    logDay(pd); showToast(`${r.name} paid from ${src === "cash" ? "cash" : (def?.name || "bank")}!`);
+    showToast(`${r.name} paid from ${src === "cash" ? "cash" : (def?.name || "bank")}!`);
   }
   function skipRecurring(r) {
     const dueNow = r.nextDue || r.dueDate || today;
@@ -4664,7 +4719,6 @@ export default function App() {
     setExpenses(prev => [...prev, { id:uid(), amount:loan.emi, category:"Bills", note:`${loan.name} EMI`, date:today, paySource:src }]);
     chargeSource(src, loan.emi);
     setDismissedMap(prev => { const n = { ...prev }; delete n[`emi-${loan.id}`]; return n; });
-    logDay(today);
     const [yy, mm] = monthKey.split("-");
     showToast(`₹${loan.emi.toLocaleString("en-IN")} EMI paid for ${MONTH_LABELS[Number(mm)-1]} ${yy}`);
   }
@@ -5340,6 +5394,11 @@ export default function App() {
         title:`${r.name} ${when}`,
         sub: r.isCard ? `₹${r.amount.toLocaleString("en-IN")} outstanding · minimum ₹${(r.minDue || 0).toLocaleString("en-IN")} · ${r.dueDateStr}` : `₹${r.amount.toLocaleString("en-IN")} · ${r.dueDateStr}` });
     });
+    if (alertPrefs.logging && streakNudge && dismissedMap[`log-${streakNudge}`] !== today) {
+      act.push(streakNudge === "today"
+        ? { key:"log-today", type:"logtoday", title:"Nothing logged today", sub: streakInfo.count > 0 ? `Add today's spends, or mark it a no-spend day to keep your ${streakInfo.count}-day streak.` : "Add today's spends, or mark it a no-spend day." }
+        : { key:"log-yesterday", type:"logyday", title:"Yesterday: nothing logged", sub: streakInfo.status[yesterdayStr] === "shielded" ? "A shield covered it. Log it and you get the shield back." : "Add what you spent, or mark it as nothing spent." });
+    }
     if (alertPrefs.salary && dom >= 3) {
       (pot.incomes || []).filter(i => i.active !== false && i.frequency === "Monthly" && Number(i.amount) > 0 && !(Number(i.autoDay) > 0)
         && !(i.creditedMonths || []).includes(mk) && dismissedMap[`inc-${i.id}`] !== today)
@@ -5364,7 +5423,7 @@ export default function App() {
     }
     return { act, heads };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reminders, alertPrefs, pot.incomes, dismissedMap, today, catLimitRows, budget, spent, daysElapsed, backupMeta, expenses.length]);
+  }, [reminders, alertPrefs, pot.incomes, dismissedMap, today, catLimitRows, budget, spent, daysElapsed, backupMeta, expenses.length, streakNudge, streakInfo, yesterdayStr]);
 
   const recentCats = useMemo(() => {
     const out = [];
@@ -5390,6 +5449,43 @@ export default function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expenses, today]);
 
+  // ── Summary card numbers (spending is never hidden) ──────────────────────
+  const [sumMode, setSumMode] = useState("today");
+  const summaryData = useMemo(() => {
+    const counts = e => !excludedCats.includes(e.category);
+    const now = new Date(today + "T00:00:00");
+    const dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const day = now.getDate();
+    const sumWhere = f => expenses.filter(e => counts(e) && f(e)).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const topOf = f => { const m = {}; expenses.filter(e => counts(e) && f(e)).forEach(e => { m[e.category] = (m[e.category] || 0) + e.amount; }); const t = Object.entries(m).sort((a, b) => b[1] - a[1])[0]; return t ? t[0] : null; };
+    // this week, Monday first
+    const dow = (now.getDay() + 6) % 7;
+    const monday = new Date(now); monday.setDate(day - dow);
+    const weekDays = Array.from({ length:7 }, (_, k) => { const d = new Date(monday); d.setDate(monday.getDate() + k); return ymd(d); });
+    const bars = weekDays.map((d, k) => ({ label:"MTWTFSS"[k], v:sumWhere(e => e.date === d), today:d === today, future:d > today }));
+    const weekSpent = bars.reduce((s, b) => s + b.v, 0);
+    // usual day: average over the 30 days before today
+    const from30 = new Date(now); from30.setDate(day - 30);
+    const usual = sumWhere(e => e.date >= ymd(from30) && e.date < today) / 30;
+    const todaySpent = sumWhere(e => e.date === today);
+    const monthBeforeToday = sumWhere(e => isInCurrentMonth(e.date) && e.date < today);
+    const monthSpent = monthBeforeToday + todaySpent;
+    const daysLeftInclToday = dim - day + 1;
+    const dayShare = budget > 0 ? Math.max(0, (budget - monthBeforeToday) / daysLeftInclToday) : 0;
+    const weekShare = budget > 0 ? budget / dim * 7 : 0;
+    const top = f => { const t = topOf(f); return t ? { top:t, topColor:getCatAccent(t) } : {}; };
+    return {
+      budget, day, dim, usable:usableTotal, dayShare, bars,
+      pctBudget: budget > 0 ? Math.round(monthSpent / budget * 100) : 0,
+      pctMonth: Math.round(day / dim * 100),
+      today: { spent:todaySpent, ref: usual > 0 ? `usual ₹${Math.round(usual).toLocaleString("en-IN")}` : null,
+        left: budget > 0 ? dayShare - todaySpent : null, leftLabel:"for today", overLabel:"today's share", ...top(e => e.date === today) },
+      week:  { spent:weekSpent, ref:"this week", left: budget > 0 ? weekShare - weekSpent : null, leftLabel:"this week", overLabel:"this week", ...top(e => weekDays.includes(e.date)) },
+      month: { spent:monthSpent, ref: budget > 0 ? `of ₹${budget.toLocaleString("en-IN")}` : "this month", left: budget > 0 ? budget - monthSpent : null, leftLabel:"this month", overLabel:"budget", ...top(e => isInCurrentMonth(e.date)) },
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expenses, today, excludedCats, budget, usableTotal, categories]);
+
   const needsOnboarding = !onboardDone && expenses.length === 0 && totalBankBalance === 0 && !(pot.incomes || []).some(i => Number(i.amount) > 0);
   const backupDue = expenses.length >= 10 && Date.now() > (Number(backupMeta.snoozeUntil) || 0) &&
     (!backupMeta.lastBackup || Date.now() - Number(backupMeta.lastBackup) > 30 * 86400000);
@@ -5407,11 +5503,13 @@ export default function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expenses, excludedCats, today]);
   const prevMonthKey = (() => { const d = new Date(today + "T00:00:00"); return ym(new Date(d.getFullYear(), d.getMonth() - 1, 1)); })();
+  const holderName = (userName || "").trim().split(" ")[0] || "";
   const stackItems = [
-    { key:"use", kind:"usable", tier, amount:usableTotal, today:spentToday,
-      sources:[...banks.map(b => b.name), "Cash"].join(" · "), aria:"Usable money. Hold to reveal, tap to open accounts." },
-    ...banks.map((b, i) => ({ key:`b-${b.id}`, kind:"bank", finish:i, id:b.id, title:b.name, amount:Number(b.balance) || 0, isDefault:!!b.isDefault, aria:`${b.name}, bank account. Open accounts.` })),
-    ...cards.map(c => ({ key:`c-${c.id}`, kind:"credit", id:c.id, title:c.name, amount:Number(c.outstanding) || 0, limit:Number(c.limit) || 0, due:getCardNextDueDate(c, today), aria:`${c.name}, credit card. Open card.` })),
+    { key:"sum", kind:"summary", mode:sumMode, onMode:setSumMode, data:summaryData, tierName:TIERS[tier].name, tierCard:TIERS[tier].card, tierInk:TIERS[tier].ink, aria:"Spending summary",
+      streak:{ count:streakInfo.count, open:() => setShowStreakSheet(true) },
+      nudge: streakNudge && { kind:streakNudge, count:streakInfo.count, onNoSpend:() => markNoSpend(streakNudge === "today" ? today : yesterdayStr), onAdd:() => addSpendsFor(streakNudge === "today" ? today : yesterdayStr) } },
+    ...banks.map(b => ({ key:`b-${b.id}`, kind:"bank", face:finishOf(b, "bank"), last4:b.last4, holder:holderName, id:b.id, title:b.name, amount:Number(b.balance) || 0, isDefault:!!b.isDefault, aria:`${b.name}, bank account. Open accounts.` })),
+    ...cards.map(c => ({ key:`c-${c.id}`, kind:"credit", face:finishOf(c, "credit"), last4:c.last4, id:c.id, title:c.name, amount:Number(c.outstanding) || 0, limit:Number(c.limit) || 0, due:getCardNextDueDate(c, today), aria:`${c.name}, credit card. Open card.` })),
     { key:"cash", kind:"cash", amount:Number(pot.usableCash) || 0, lastAtm: activity.find(a => a.kind === "transfer" && a.to === "cash") || null, aria:"Cash in hand. Open accounts." },
     { key:"sav", kind:"savings", amount:(Number(pot.savings) || 0) + (Number(pot.investments) || 0), goals: goals.slice(0, 2), aria:"Savings and investments. Open goals." },
     { key:"nw", kind:"networth", tier, amount:netWorthTotal, usable:usableTotal, name:userName || "",
@@ -5653,9 +5751,10 @@ export default function App() {
               </div>
             </div>
             <div style={{ display:"flex", gap:6, alignItems:"center", flexShrink:0 }}>
-              <button onClick={() => { haptic(8); if (peeking) { setPeeking(false); setHideAmounts(false); } else setHideAmounts(h => !h); }} title={amountsHidden?"Show amounts":"Hide amounts"} aria-label={amountsHidden?"Show amounts":"Hide amounts"}
-                style={{ ...btnSecondary, padding:"8px 10px", display:"flex", alignItems:"center", color:btnSecondary.color, border:btnSecondary.border, width:44, height:44, justifyContent:"center" }}>
-                {amountsHidden?<EyeOffIcon/>:<EyeIcon/>}
+              <button onClick={() => { haptic(8); if (peeking) { setPeeking(false); setHideAmounts(false); } else setHideAmounts(h => !h); }}
+                aria-pressed={amountsHidden} aria-label={amountsHidden ? "Balances hidden. Show balances" : "Balances shown. Hide balances"} title={amountsHidden ? "Show balances" : "Hide balances"}
+                style={{ ...btnSecondary,height:44,padding:"0 12px 0 10px",display:"flex",alignItems:"center",gap:7,fontSize:12,fontWeight:600 }}>
+                {amountsHidden ? <EyeOffIcon/> : <EyeIcon/>}{amountsHidden ? "Hidden" : "Shown"}
               </button>
               <button onClick={() => { haptic(8); setNotifView("list"); setShowNotifPanel(true); }} title="Notifications" aria-label={alerts.act.length ? `Notifications, ${alerts.act.length} need action` : "Notifications"}
                 style={{ ...btnSecondary,padding:"8px 10px",display:"flex",alignItems:"center",justifyContent:"center",position:"relative",width:44,height:44 }}>
@@ -5683,7 +5782,7 @@ export default function App() {
                 <p className={mny} style={{ margin:0,fontSize:34,fontWeight:800,fontFamily:"'DM Mono',monospace",letterSpacing:"-1px",color:textMain }}>
                   {getCurrency(travelMode.currency).symbol}{activeTripFxTotal.toLocaleString("en-IN")}
                 </p>
-                <p className={mny} style={{ margin:"2px 0 0",fontSize:12,color:textMute }}>≈ ₹{activeTripTotal.toLocaleString("en-IN")} total (all currencies)</p>
+                <p style={{ margin:"2px 0 0",fontSize:12,color:textMute }}>≈ ₹{activeTripTotal.toLocaleString("en-IN")} total (all currencies)</p>
                 <input value={travelMode.tripName} onChange={e => setTravelMode(tm => ({ ...tm, tripName:e.target.value }))} placeholder="Trip name (e.g. Goa)"
                   style={{ ...inputStyle,marginTop:10,fontSize:13,fontWeight:600,color:"#f97316",borderColor:dark?"rgba(249,115,22,0.3)":"#fed7aa" }}/>
                 <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginTop:8 }}>
@@ -5773,7 +5872,7 @@ export default function App() {
                     <button key={name} onClick={() => { haptic(8); setTravelMode(tm => ({ ...tm, tripName:name })); }}
                       style={{ width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderTop:i===0?"none":`1px solid ${border}`,background:"none",border:"none",cursor:"pointer",textAlign:"left" }}>
                       <span style={{ fontSize:13,color:textMain,fontWeight:600 }}>{name}</span>
-                      <span className={mny} style={{ fontSize:13,fontWeight:700,fontFamily:"'DM Mono',monospace",color:"#f97316" }}>₹{tripTotals[name].toLocaleString("en-IN")}</span>
+                      <span style={{ fontSize:13,fontWeight:700,fontFamily:"'DM Mono',monospace",color:"#f97316" }}>₹{tripTotals[name].toLocaleString("en-IN")}</span>
                     </button>
                   ))}
                 </div>
@@ -5850,49 +5949,27 @@ export default function App() {
 
               {/* 1.0 Classic: the same swipeable accounts, without the 2.0 tiles */}
               {!homeV2 && (
-                <AccountStack items={stackItems} mny={mny} onOpen={openStackItem} textMain={textMain} textMute={textMute} border={border} accent={accent} masked={amountsHidden} onPeek={peek}/>
+                <AccountStack items={stackItems} mny={mny} onOpen={openStackItem} textMain={textMain} textMute={textMute} border={border} accent={accent} masked={amountsHidden} onPeek={peek} panel={{ cardBg, subbg, dark }}/>
               )}
 
               {/* 2.0: swipeable accounts + quick totals */}
               {homeV2 && (
                 <>
-                  <AccountStack items={stackItems} mny={mny} onOpen={openStackItem} textMain={textMain} textMute={textMute} border={border} accent={navAccent} masked={amountsHidden} onPeek={peek}
+                  <AccountStack items={stackItems} mny={mny} onOpen={openStackItem} textMain={textMain} textMute={textMute} border={border} accent={navAccent} masked={amountsHidden} onPeek={peek} panel={{ cardBg, subbg, dark }}
                     retroInk={isRetro ? (dark ? RETRO_THEME_DARK.border : RETRO_THEME.border) : undefined} retroShadow={isRetro ? RETRO_RUNTIME.ink : undefined}/>
                   <div style={{ display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:10,marginBottom:12 }}>
-                    {[["Spent today", compactINR(spentToday), textMain, "today"], ["Saved", compactINR((Number(pot.savings)||0)+(Number(pot.investments)||0)), isRetro?(dark?"#38D6CF":"#137A63"):dark?"#6EE7B7":"#0B7A55", "networth"], ["Card due", compactINR(cardDues), cardDues>0?(dark?"#FF8A7A":"#B4351F"):textMain, "cards"]].map(([label, value, color, go]) => (
-                      <button key={label} onClick={() => { haptic(6); if (go === "cards") { setBillsSubTab("cards"); setTab("bills"); } else if (go === "today") { setTab("expenses"); } else { setPotSection(go); setTab("pot"); } }}
+                    {[["Due soon", reminders.length ? `${reminders.length} bill${reminders.length === 1 ? "" : "s"}` : "None", reminders.some(r => r.daysUntil <= 0) ? (dark ? "#FCA5A5" : "#B91C1C") : textMain, "bills"], ["Saved", compactINR((Number(pot.savings)||0)+(Number(pot.investments)||0)), isRetro?(dark?"#38D6CF":"#137A63"):dark?"#6EE7B7":"#0B7A55", "networth"], ["Card due", compactINR(cardDues), cardDues>0?(dark?"#FF8A7A":"#B4351F"):textMain, "cards"]].map(([label, value, color, go]) => (
+                      <button key={label} onClick={() => { haptic(6); if (go === "cards") { setBillsSubTab("cards"); setTab("bills"); } else if (go === "bills") { setTab("bills"); } else { setPotSection(go); setTab("pot"); } }}
                         style={{ background:cardBg,border:isRetro?`2px solid ${retroLine}`:cardBorder,boxShadow:isRetro?rShadow(3):"none",borderRadius:16,padding:12,textAlign:"left",cursor:"pointer",minWidth:0,fontFamily:"inherit" }}>
                         <span style={{ display:"block",fontSize:11,color:textMute }}>{label}</span>
-                        <span className={mny} style={{ display:"block",marginTop:4,fontSize:15,fontWeight:600,color,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{value}</span>
+                        <span className={go === "bills" ? undefined : mny} style={{ display:"block",marginTop:4,fontSize:15,fontWeight:600,color,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{value}</span>
                       </button>
                     ))}
                   </div>
                 </>
               )}
 
-              {/* ── STREAK CARD ── */}
-              {(
-              <StreakCard
-                streak={displayStreak}
-                canFreeze={canFreeze}
-                freezeHint={freezeHint}
-                todayLogged={todayLogged}
-                last14={last14}
-                freezeData={freezeData}
-                dark={dark}
-                isRetro={isRetro}
-                accent={accent}
-                cardBg={cardBg}
-                border={border}
-                textMain={textMain}
-                textMute={textMute}
-                subbg={subbg}
-                cardStyle={cardStyle}
-                onLog={() => { haptic([10,50,10]); logNoSpend(); }}
-                onFreeze={() => { haptic([10,30,10]); activateFreeze(); }}
-              />
-              )}
-
+              {/* Streak lives on the summary card as a chip, with its prompts */}
               <div style={{ height:12 }}/>
 
               {/* 2.0: month spend, split by category */}
@@ -5900,7 +5977,7 @@ export default function App() {
                 <div style={cardStyle}>
                   <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",gap:8 }}>
                     <p style={{ margin:0,fontSize:13,fontWeight:500,color:textMain }}>{MONTH_LABELS[new Date(today + "T00:00:00").getMonth()]} spend</p>
-                    <button onClick={() => { setEditingBudget(e => !e); setBudgetInput(budget || ""); }} className={mny}
+                    <button onClick={() => { setEditingBudget(e => !e); setBudgetInput(budget || ""); }}
                       style={{ background:"none",border:"none",color:textMute,fontSize:12,cursor:"pointer",padding:0,minHeight:32,fontFamily:"inherit" }}>
                       {editingBudget ? "Cancel" : budget > 0 ? (remaining >= 0 ? `₹${remaining.toLocaleString("en-IN")} left · Edit` : `₹${Math.abs(remaining).toLocaleString("en-IN")} over · Edit`) : "Set a budget"}
                     </button>
@@ -5911,7 +5988,7 @@ export default function App() {
                       <button onClick={saveBudget} style={btnPrimary}>Save</button>
                     </div>
                   )}
-                  <p className={mny} style={{ margin:"4px 0 10px",fontSize:26,fontWeight:600,letterSpacing:"-0.02em",color:budget > 0 && remaining < 0 ? (dark ? "#FF8A7A" : "#B4351F") : textMain }}>
+                  <p style={{ margin:"4px 0 10px",fontSize:26,fontWeight:600,letterSpacing:"-0.02em",color:budget > 0 && remaining < 0 ? (dark ? "#FF8A7A" : "#B4351F") : textMain }}>
                     ₹{spent.toLocaleString("en-IN")}{budget > 0 && <span style={{ fontSize:13,fontWeight:400,color:textMute }}> / ₹{budget.toLocaleString("en-IN")}</span>}
                   </p>
                   <div role="img" aria-label={luxeSpend.length ? `Spending by category: ${luxeSpend.map(s => `${s.name} ₹${Math.round(s.v)}`).join(", ")}` : "No spending yet this month"}
@@ -5926,7 +6003,7 @@ export default function App() {
                     return (
                       <p style={{ margin:"10px 0 0",fontSize:12,color:over ? (dark ? "#FBBF24" : "#B45309") : textMute }}>
                         {budget > 0 && <span style={{ fontWeight:600 }}>{Math.round(spent / budget * 100)}% used · </span>}
-                        <span className={mny}>₹{Math.round(spent / daysElapsed).toLocaleString("en-IN")}/day · on pace for ₹{pace.toLocaleString("en-IN")}</span>
+                        <span >₹{Math.round(spent / daysElapsed).toLocaleString("en-IN")}/day · on pace for ₹{pace.toLocaleString("en-IN")}</span>
                       </p>
                     );
                   })()}
@@ -5961,7 +6038,7 @@ export default function App() {
                   </div>
                   <div style={{ display:"flex",justifyContent:"space-between",fontSize:11,color:textMute,marginTop:5 }}>
                     {/* FIX: label now clearly says "this month" */}
-                    <span className={mny}>₹{spent.toLocaleString("en-IN")} this month{excludedCats.length>0?" (excl. "+excludedCats.join(", ")+")":""}</span>
+                    <span >₹{spent.toLocaleString("en-IN")} this month{excludedCats.length>0?" (excl. "+excludedCats.join(", ")+")":""}</span>
                     <span style={{ color:percentUsed>=100?"#ef4444":textMute,fontWeight:percentUsed>=100?600:400 }}>{percentUsed.toFixed(0)}%</span>
                   </div>
                 </div>
@@ -5984,7 +6061,7 @@ export default function App() {
                     <div key={r.name} style={{ marginBottom:8 }}>
                       <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:12,marginBottom:4,gap:8 }}>
                         <span style={{ ...getCatStyle(r.name),padding:"1px 8px",borderRadius:99,fontWeight:600,fontSize:11 }}>{r.name}</span>
-                        <span className={mny} style={{ color:r.pct>=100?"#ef4444":r.pct>=80?"#f59e0b":textMute,fontWeight:r.pct>=80?700:500,fontFamily:"'DM Mono',monospace" }}>
+                        <span style={{ color:r.pct>=100?"#ef4444":r.pct>=80?"#f59e0b":textMute,fontWeight:r.pct>=80?700:500,fontFamily:"'DM Mono',monospace" }}>
                           ₹{r.spent.toLocaleString("en-IN")} / ₹{r.limit.toLocaleString("en-IN")}
                         </span>
                       </div>
@@ -6000,13 +6077,13 @@ export default function App() {
               {!homeV2 && <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:12 }}>
                 <div style={{ background:cardBg,border:cardBorder,borderRadius:R.card,padding:"14px 16px",boxShadow:cardShadow,minWidth:0,overflow:"hidden" }}>
                   <p style={{ margin:0,fontSize:11,color:textMute,fontWeight:500,marginBottom:4 }}>Spent this month</p>
-                  <p className={mny} style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:percentUsed>=90?"#ef4444":textMain,letterSpacing:"-0.5px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>₹{monthlyTotal.toLocaleString("en-IN")}</p>
+                  <p style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:percentUsed>=90?"#ef4444":textMain,letterSpacing:"-0.5px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>₹{monthlyTotal.toLocaleString("en-IN")}</p>
                   <p style={{ margin:"3px 0 0",fontSize:11,color:textMute }}>{daysElapsed} days so far</p>
                 </div>
                 <div style={{ background:cardBg,border:cardBorder,borderRadius:R.card,padding:"14px 16px",boxShadow:cardShadow,minWidth:0,overflow:"hidden" }}>
                   {/* FIX: shows budget remaining (monthly) or net income-expenses */}
                   <p style={{ margin:0,fontSize:11,color:textMute,fontWeight:500,marginBottom:4 }}>{budget>0?"Budget left":"Net this month"}</p>
-                  <p className={mny} style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:(budget>0?remaining:totalIn-monthlyTotal)<0?"#ef4444":"#16a34a",letterSpacing:"-0.5px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>
+                  <p className={budget>0?undefined:mny} style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:(budget>0?remaining:totalIn-monthlyTotal)<0?"#ef4444":"#16a34a",letterSpacing:"-0.5px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>
                     {budget>0
                       ? (remaining>=0?"+":"")+"₹"+Math.abs(remaining).toLocaleString("en-IN")
                       : ((totalIn-monthlyTotal)>=0?"+":"")+"₹"+Math.abs(totalIn-monthlyTotal).toLocaleString("en-IN")
@@ -6376,6 +6453,10 @@ export default function App() {
                           <input value={bankFormName} onChange={e => setBankFormName(e.target.value)} placeholder="Bank name" style={inputStyle}/>
                           <input type="number" inputMode="decimal" value={bankFormBalance} onChange={e => setBankFormBalance(e.target.value)} placeholder="Balance ₹" style={inputStyle}/>
                         </div>
+                        {bankEditId && <>
+                          <input value={bankFormLast4} onChange={e => setBankFormLast4(e.target.value.replace(/\D/g, "").slice(0, 4))} inputMode="numeric" placeholder="Last 4 digits of the card (optional)" aria-label="Last 4 digits" style={{ ...inputStyle,marginBottom:8 }}/>
+                          <FinishPicker value={bankFormFinish} onChange={setBankFormFinish} kind="bank" name={bankFormName} textMute={textMute}/>
+                        </>}
                         <div style={{ display:"flex",gap:8 }}>
                           <button onClick={saveBank} style={{ ...btnPrimary,flex:1 }}>{bankEditId?"Update":"Add Bank"}</button>
                           {bankEditId && <button onClick={() => { setBankEditId(null);setBankFormName("");setBankFormBalance(""); }} style={btnSecondary}>Cancel</button>}
@@ -6394,7 +6475,7 @@ export default function App() {
                             <button onClick={() => { setDefaultBank(bk.id); }} title="Set as default" aria-label="Set as default"
                               style={{ padding:"4px 8px",borderRadius:8,border:`1px solid ${dark?tn("#374151"):"#e5e7eb"}`,background:"none",cursor:"pointer",fontSize:11,color:textMute,fontWeight:600 }}>★ Default</button>
                           )}
-                          <button onClick={() => { setBankEditId(bk.id);setBankFormName(bk.name);setBankFormBalance(bk.balance||"");setShowBankManager(true); }} style={btnDanger} aria-label="Edit"><EditIcon/></button>
+                          <button onClick={() => { setBankEditId(bk.id);setBankFormName(bk.name);setBankFormBalance(bk.balance||"");setBankFormLast4(bk.last4||"");setBankFormFinish(bk.finish||"");setShowBankManager(true); }} style={btnDanger} aria-label={`Edit ${bk.name}`}><EditIcon/></button>
                           <button onClick={() => deleteBank(bk.id)} style={btnDanger} aria-label="Delete"><TrashIcon/></button>
                         </div>
                       </div>
@@ -6618,7 +6699,7 @@ export default function App() {
                           <span style={{ display:"block",fontSize:14,fontWeight:500,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{e.note || e.category}</span>
                           <span style={{ display:"block",fontSize:11,color:textMute }}>{e.category} · {sourceName(e.paySource || "bank") || "Bank"}</span>
                         </span>
-                        <span className={mny} style={{ fontSize:14,fontWeight:600 }}>₹{e.amount.toLocaleString("en-IN")}</span>
+                        <span style={{ fontSize:14,fontWeight:600 }}>₹{e.amount.toLocaleString("en-IN")}</span>
                       </button>
                     ))}
                   </div>
@@ -6631,34 +6712,23 @@ export default function App() {
                 <Glyph d={ICON_PATHS.chev} color={textMute} size={16}/>
               </button>
 
-              {/* ── NO-SPEND DAY BACK-FILL ── */}
+              {/* ── Empty days this week: say what happened ── */}
               {(() => {
-                // Show last 7 days that weren't logged (excluding today if already logged)
-                const last7 = getLastNDays(7);
-                const missedDays = last7.filter(d => d !== today && !streak.loggedDates.includes(d));
-                if (missedDays.length === 0) return null;
+                const empty = getLastNDays(7).filter(d => d !== today && (streakInfo.status[d] === "missed" || streakInfo.status[d] === "shielded")).reverse();
+                if (!empty.length) return null;
                 return (
-                  <div style={{ background:dark?"linear-gradient(135deg,#0a120a,#0d1f0d)":"linear-gradient(135deg,#f0fdf4,#dcfce7)",border:dark?"1px solid rgba(52,211,153,0.2)":"1px solid #86efac",borderRadius:16,padding:"14px 16px",marginTop:4,marginBottom:12 }}>
-                    <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:10 }}>
-                      <Glyph d={ICON_PATHS.leaf} size={18}/>
-                      <div>
-                        <p style={{ margin:0,fontSize:13,fontWeight:700,color:dark?"#34d399":"#065f46" }}>No-Spend Day - Back Fill</p>
-                        <p style={{ margin:0,fontSize:11,color:dark?"rgba(52,211,153,0.6)":"#16a34a" }}>Log a day you forgot to record</p>
+                  <div style={{ ...cardStyle,padding:"14px 16px" }}>
+                    <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:8 }}>
+                      <Glyph d={ICON_PATHS.cal} color={textMute} size={16}/>
+                      <p style={{ margin:0,fontSize:13,fontWeight:600,color:textMain,flex:1 }}>Days with nothing logged</p>
+                    </div>
+                    {empty.slice(0, 5).map((d, k) => (
+                      <div key={d} style={{ display:"flex",alignItems:"center",gap:8,padding:"9px 0",borderTop:k ? `1px solid ${border}` : "none" }}>
+                        <span style={{ flex:1,fontSize:13,color:textMain }}>{formatDate(d)}{streakInfo.status[d] === "shielded" && <span style={{ marginLeft:6,fontSize:11,color:textMute }}>· shield used</span>}</span>
+                        <button onClick={() => { haptic(6); addSpendsFor(d); }} style={{ ...btnSecondary,padding:"6px 10px",fontSize:12 }}>Add spends</button>
+                        <button onClick={() => { haptic([10,30,10]); markNoSpend(d); }} style={{ ...btnSecondary,padding:"6px 10px",fontSize:12 }}>Nothing spent</button>
                       </div>
-                    </div>
-                    <div style={{ display:"flex",flexDirection:"column",gap:6 }}>
-                      {missedDays.slice(0,5).map(d => {
-                        return (
-                          <button key={d} onClick={() => { haptic([10,30,10]); logDay(d); showToast(`No-spend day logged for ${formatDate(d)} `); }}
-                            style={{ display:"flex",alignItems:"center",justifyContent:"space-between",width:"100%",padding:"9px 12px",borderRadius:10,border:dark?"1px solid rgba(52,211,153,0.25)":"1px solid #86efac",background:dark?"rgba(52,211,153,0.07)":"rgba(255,255,255,0.7)",cursor:"pointer",transition:"all 0.15s" }}>
-                            <span style={{ fontSize:13,fontWeight:600,color:dark?"#6ee7b7":"#065f46" }}>{formatDate(d)}</span>
-                            <span style={{ fontSize:11,fontWeight:700,padding:"3px 10px",borderRadius:99,background:dark?"rgba(52,211,153,0.18)":"#d1fae5",color:dark?"#34d399":"#059669",display:"flex",alignItems:"center",gap:4 }}>
-                              Log no-spend
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                    ))}
                   </div>
                 );
               })()}
@@ -7001,9 +7071,9 @@ export default function App() {
             NOTIFICATION PANEL
         ════════════════════════════════════════════════════════════════ */}
         {showNotifPanel && (() => {
-          const tone = { card:"#A78BFA", emi:"#60A5FA", bill:"#5EB8D9", salary:"#34D399", limit:"#F59E0B", pace:"#F59E0B", backup:textMute };
+          const tone = { logtoday:"#F5A35C", logyday:"#F5A35C", card:"#A78BFA", emi:"#60A5FA", bill:"#5EB8D9", salary:"#34D399", limit:"#F59E0B", pace:"#F59E0B", backup:textMute };
           const iconFor = a => a.type === "card" ? ICON_PATHS.card : a.type === "emi" ? ICON_PATHS.bank : a.type === "bill" ? CAT_GLYPHS.bills
-            : a.type === "salary" ? ICON_PATHS.wallet : a.type === "limit" ? catGlyph(categories.find(c => c.name === a.cat) || a.cat) : a.type === "pace" ? ICON_PATHS.trend : ICON_PATHS.download;
+            : a.type === "logtoday" || a.type === "logyday" ? ICON_PATHS.flame : a.type === "salary" ? ICON_PATHS.wallet : a.type === "limit" ? catGlyph(categories.find(c => c.name === a.cat) || a.cat) : a.type === "pace" ? ICON_PATHS.trend : ICON_PATHS.download;
           const small = { height:34,padding:"0 12px",borderRadius:isRetro?0:10,fontSize:12,fontWeight:600,cursor:"pointer",whiteSpace:"nowrap",fontFamily:"inherit" };
           const primary = { ...small, background:navAccent, color:onAccent(navAccent), border:isRetro?`2px solid ${retroLine}`:"none" };
           const ghost = { ...small, background:"none", color:textMute, border:`1px solid ${border}`, fontWeight:500 };
@@ -7012,6 +7082,8 @@ export default function App() {
             if (a.type === "card") return <><button style={primary} onClick={() => { haptic(8); payFromReminder(a.item, "bank"); setShowNotifPanel(false); }}>Pay bill</button><button style={ghost} onClick={() => done(a.item.id)}>Remind me tomorrow</button></>;
             if (a.type === "emi") return <><button style={primary} onClick={() => { haptic([10,30,10]); payFromReminder(a.item, "bank"); }}>Pay EMI</button><button style={ghost} onClick={() => done(a.item.id)}>Remind me tomorrow</button></>;
             if (a.type === "bill") { const r = recurring.find(x => x.id === a.item.id); return <><button style={primary} onClick={() => { haptic([10,30,10]); payFromReminder(a.item, "bank"); }}>Mark paid</button>{r && <button style={ghost} onClick={() => skipRecurring(r)}>Skip this time</button>}<button style={ghost} onClick={() => done(a.item.id)}>Tomorrow</button></>; }
+            if (a.type === "logtoday") return <><button style={primary} onClick={() => { setShowNotifPanel(false); addSpendsFor(today); }}>Add spends</button><button style={ghost} onClick={() => markNoSpend(today)}>No-spend day</button></>;
+            if (a.type === "logyday") return <><button style={primary} onClick={() => { setShowNotifPanel(false); addSpendsFor(yesterdayStr); }}>Add spends</button><button style={ghost} onClick={() => markNoSpend(yesterdayStr)}>Nothing spent</button></>;
             if (a.type === "salary") return <><button style={primary} onClick={() => { haptic([10,30,10]); creditIncome(a.inc); }}>Mark received</button><button style={ghost} onClick={() => done(a.key)}>Not yet</button></>;
             if (a.type === "limit") return <><button style={ghost} onClick={() => { setShowNotifPanel(false); setDrillCat(a.cat); setTab("expenses"); }}>See spends</button><button style={ghost} onClick={() => done(a.key)}>Hide for today</button></>;
             if (a.type === "pace") return <button style={ghost} onClick={() => done(a.key)}>Hide for today</button>;
@@ -7022,7 +7094,7 @@ export default function App() {
               <span style={{ width:38,height:38,borderRadius:isRetro?0:12,background:`${tone[a.type]}22`,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}><Glyph d={iconFor(a)} color={tone[a.type]} size={18}/></span>
               <div style={{ flex:1,minWidth:0 }}>
                 <p style={{ margin:0,fontSize:13,fontWeight:600,lineHeight:1.35,color:a.urgent ? (dark ? "#FCA5A5" : "#B91C1C") : textMain }}>{a.title}</p>
-                <p className={mny} style={{ margin:"3px 0 0",fontSize:11,color:textMute,lineHeight:1.45 }}>{a.sub}</p>
+                <p className={a.type === "card" ? mny : undefined} style={{ margin:"3px 0 0",fontSize:11,color:textMute,lineHeight:1.45 }}>{a.sub}</p>
                 <div style={{ display:"flex",gap:8,marginTop:9,flexWrap:"wrap" }}>{actionsFor(a)}</div>
               </div>
             </div>
@@ -7069,6 +7141,7 @@ export default function App() {
                     <Toggle k="pace" title="Spending pace" sub="When you're heading over budget"/>
                     <Toggle k="salary" title="Income reminder" sub="If a monthly income isn't marked by the 3rd"/>
                     <Toggle k="backup" title="Backup reminder" sub="When your last backup is over 14 days old"/>
+                    <Toggle k="logging" title="Daily logging reminder" sub="After 7 pm if nothing's logged, and the next day if it's still empty"/>
                   </div>
                   <div style={group}>
                     <div style={{ display:"flex",alignItems:"center",gap:12,padding:"12px 0" }}>
@@ -7084,6 +7157,62 @@ export default function App() {
               </div>
             </div>
           </>
+          );
+        })()}
+
+        {showStreakSheet && (() => {
+          const days = getLastNDays(14);
+          const look = { spent:["#F5A35C","#F5A35C"], nospend:[dark ? "rgba(110,231,183,0.18)" : "#D1FAE5", dark ? "#6EE7B7" : "#059669"], shielded:[dark ? "rgba(143,179,255,0.15)" : "#DBEAFE", dark ? "#8FB3FF" : "#2563EB"], missed:["transparent", border], open:["transparent", textMain] };
+          const canMarkToday = !streakInfo.todayLogged && hourIST >= NO_SPEND_FROM;
+          const todayIsNoSpend = noSpendDays.includes(today) && !expenses.some(e => e.date === today);
+          return (
+            <>
+              <div onClick={() => setShowStreakSheet(false)} style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:205 }}/>
+              <div role="dialog" aria-label="Logging streak" style={{ position:"fixed",left:0,right:0,bottom:0,zIndex:206,background:cardBg,borderRadius:isRetro?0:"26px 26px 0 0",borderTop:isRetro?`3px solid ${retroLine}`:`1px solid ${border}`,padding:"10px 20px 26px",display:"flex",flexDirection:"column",gap:16,maxWidth:640,margin:"0 auto",boxSizing:"border-box" }}>
+                <span style={{ alignSelf:"center",width:38,height:4,borderRadius:2,background:border }}/>
+                <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between" }}>
+                  <p style={{ margin:0,fontSize:18,fontWeight:600,color:textMain }}>Logging streak</p>
+                  <button onClick={() => setShowStreakSheet(false)} aria-label="Close" style={{ width:40,height:40,borderRadius:isRetro?0:12,background:subbg,border:"none",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:textMain }}><XIcon/></button>
+                </div>
+                <div style={{ display:"flex",alignItems:"center",gap:14 }}>
+                  <span style={{ width:56,height:56,borderRadius:isRetro?0:18,background:"rgba(245,163,92,0.14)",display:"flex",alignItems:"center",justifyContent:"center",color:"#F5A35C" }}><Glyph d={ICON_PATHS.flame} size={28}/></span>
+                  <div><p style={{ margin:0,fontSize:30,fontWeight:600,letterSpacing:"-0.02em",color:textMain }}>{streakInfo.count} day{streakInfo.count === 1 ? "" : "s"}</p>
+                    <p style={{ margin:"2px 0 0",fontSize:12,color:textMute }}>Best {bestStreak} · every day logged, marked no-spend or shielded</p></div>
+                </div>
+                <div style={{ background:subbg,border:`1px solid ${border}`,borderRadius:isRetro?0:16,padding:14 }}>
+                  <p style={{ margin:"0 0 10px",fontSize:11,color:textMute }}>Last 14 days</p>
+                  <div style={{ display:"flex",justifyContent:"space-between" }}>
+                    {days.map(d => { const st = streakInfo.status[d] || "none"; const [bg, bd] = look[st] || ["transparent", `${border}66`]; return (
+                      <div key={d} title={`${formatDate(d)}: ${st === "open" ? "today, still open" : st === "none" ? "before your first log" : st}`} style={{ display:"flex",flexDirection:"column",alignItems:"center",gap:4 }}>
+                        <span style={{ width:20,height:20,borderRadius:isRetro?0:6,background:bg,border:`1.5px solid ${bd}`,boxSizing:"border-box",display:"flex",alignItems:"center",justifyContent:"center",color:st === "spent" ? "#1A1A1D" : bd }}>
+                          {st === "spent" && <Glyph d={ICON_PATHS.check} size={11} width={2.6}/>}{st === "nospend" && <Glyph d={ICON_PATHS.leaf} size={11} width={2.2}/>}{st === "shielded" && <Glyph d={ICON_PATHS.shield} size={11} width={2.2}/>}
+                        </span>
+                        <span style={{ fontSize:9,color:d === today ? textMain : textMute,fontWeight:d === today ? 700 : 400 }}>{"SMTWTFS"[new Date(d + "T00:00:00").getDay()]}</span>
+                      </div>
+                    ); })}
+                  </div>
+                  <div style={{ display:"flex",gap:12,flexWrap:"wrap",marginTop:12,fontSize:11,color:textMute }}>
+                    {[["#F5A35C","Spent"],[look.nospend[1],"No-spend"],[look.shielded[1],"Shielded"],[border,"Missed"]].map(([c, l]) => <span key={l} style={{ display:"flex",alignItems:"center",gap:5 }}><span style={{ width:10,height:10,borderRadius:3,background:c }}/>{l}</span>)}
+                  </div>
+                </div>
+                <div style={{ display:"flex",alignItems:"center",gap:12,padding:"12px 14px",borderRadius:isRetro?0:14,background:subbg }}>
+                  <span style={{ display:"flex",color:look.shielded[1] }}><Glyph d={ICON_PATHS.shield} size={18}/></span>
+                  <div style={{ flex:1 }}>
+                    <p style={{ margin:0,fontSize:13,fontWeight:600,color:textMain }}>{streakInfo.shields} of {SHIELD_MAX} shields banked</p>
+                    <p style={{ margin:"2px 0 0",fontSize:11,color:textMute,lineHeight:1.45 }}>
+                      {streakInfo.toNextShield != null ? `Next one after ${streakInfo.toNextShield} more logged day${streakInfo.toNextShield === 1 ? "" : "s"}. ` : "You're holding the most you can. "}
+                      A shield covers a finished day with nothing logged, automatically. Log that day later and you get it back.
+                    </p>
+                  </div>
+                </div>
+                {todayIsNoSpend
+                  ? <button onClick={() => unmarkNoSpend(today)} style={{ ...btnSecondary,height:48 }}>Today is marked no-spend · Undo</button>
+                  : <button disabled={!canMarkToday} onClick={() => { haptic([10,30,10]); markNoSpend(today); }}
+                      style={{ height:50,borderRadius:isRetro?0:14,border:isRetro?`2px solid ${retroLine}`:"none",background:canMarkToday ? navAccent : subbg,color:canMarkToday ? onAccent(navAccent) : textMute,fontWeight:600,fontSize:14,cursor:canMarkToday ? "pointer" : "default",fontFamily:"inherit" }}>
+                      {streakInfo.todayLogged ? "Today is logged" : canMarkToday ? "Mark today as a no-spend day" : "No-spend for today opens at 7 pm"}
+                    </button>}
+              </div>
+            </>
           );
         })()}
 
@@ -7109,7 +7238,7 @@ export default function App() {
                   <span style={{ display:"block",fontSize:14,fontWeight:500 }}>{c.name}</span>
                   {lim > 0 && <span style={{ display:"block",height:4,borderRadius:2,background:subbg,marginTop:7,overflow:"hidden" }}><span style={{ display:"block",height:"100%",width:`${pct}%`,background:pct >= 90 ? "#EF4444" : col }}/></span>}
                 </span>
-                <span className={mny} style={{ fontSize:12,color:textMute,whiteSpace:"nowrap" }}>{lim ? `₹${s.toLocaleString("en-IN")} / ₹${lim.toLocaleString("en-IN")}` : s ? `₹${s.toLocaleString("en-IN")}` : "—"}</span>
+                <span style={{ fontSize:12,color:textMute,whiteSpace:"nowrap" }}>{lim ? `₹${s.toLocaleString("en-IN")} / ₹${lim.toLocaleString("en-IN")}` : s ? `₹${s.toLocaleString("en-IN")}` : "—"}</span>
                 <Glyph d={ICON_PATHS.chev} color={textMute} size={15}/>
               </button>
             );
@@ -7238,7 +7367,7 @@ export default function App() {
                       {isRetro
                         ? <div style={{ width:48,height:48,background:avatarColor(userName,isRetro),border:`2px solid ${retroLine}`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:16,fontWeight:800,color:retroLine,flexShrink:0 }}>{getInitials(userName)}</div>
                         : <div style={{ width:52,height:52,borderRadius:"50%",padding:2,background:TIERS[tier].card,flexShrink:0,boxSizing:"border-box" }}><div style={{ width:"100%",height:"100%",borderRadius:"50%",background:cardBg,display:"flex",alignItems:"center",justifyContent:"center",fontSize:17,fontWeight:600,color:textMain }}>{getInitials(userName)}</div></div>}
-                      <div><p style={{ margin:0,fontSize:16,fontWeight:600,color:textMain }}>{userName||"Set your name"}</p><p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>{TIERS[tier].name} tier · best streak {streak.longestStreak || 0} day{(streak.longestStreak || 0) === 1 ? "" : "s"}</p></div>
+                      <div><p style={{ margin:0,fontSize:16,fontWeight:600,color:textMain }}>{userName||"Set your name"}</p><p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>{TIERS[tier].name} tier · best streak {bestStreak} day{bestStreak === 1 ? "" : "s"}</p></div>
                     </div>
                     <button onClick={() => { setEditingName(e => !e); setNameInput(userName); }} style={btnSecondary}>{editingName?"Cancel":"Edit"}</button>
                   </div>
@@ -7281,8 +7410,16 @@ export default function App() {
                 {/* Privacy */}
                 <div style={{ display:"flex",alignItems:"center",gap:12,padding:"12px 0",borderBottom:`1px solid ${border}` }}>
                   <span style={{ display:"flex",color:textMute }}><Glyph d={ICON_PATHS.shield} size={16}/></span>
-                  <div style={{ flex:1 }}><span style={{ fontSize:14,color:textMain }}>Hide amounts when the app opens</span><p style={{ margin:0,fontSize:11,color:textMute }}>Hold a card or tap the eye to see them</p></div>
-                  <button role="switch" aria-checked={hideOnOpen} aria-label="Hide amounts when the app opens" onClick={() => { haptic(6); setHideOnOpen(v => !v); }}
+                  <div style={{ flex:1 }}><span style={{ fontSize:14,color:textMain }}>Hide balances</span><p style={{ margin:0,fontSize:11,color:textMute }}>Banks, cash, savings, card dues, net worth. Spending always shows.</p></div>
+                  <button role="switch" aria-checked={hideAmounts} aria-label="Hide balances" onClick={() => { haptic(6); setPeeking(false); setHideAmounts(v => !v); }}
+                    style={{ width:46,height:28,borderRadius:14,border:"none",cursor:"pointer",position:"relative",background:hideAmounts ? navAccent : subbg,flexShrink:0 }}>
+                    <span style={{ position:"absolute",top:3,left:hideAmounts ? 21 : 3,width:22,height:22,borderRadius:"50%",background:hideAmounts ? onAccent(navAccent) : textMute,transition:"left 0.15s" }}/>
+                  </button>
+                </div>
+                <div style={{ display:"flex",alignItems:"center",gap:12,padding:"12px 0",borderBottom:`1px solid ${border}` }}>
+                  <span style={{ display:"flex",color:textMute }}><Glyph d={ICON_PATHS.lock} size={16}/></span>
+                  <div style={{ flex:1 }}><span style={{ fontSize:14,color:textMain }}>Hide again when the app opens</span><p style={{ margin:0,fontSize:11,color:textMute }}>Even if you showed them last time</p></div>
+                  <button role="switch" aria-checked={hideOnOpen} aria-label="Hide again when the app opens" onClick={() => { haptic(6); setHideOnOpen(v => !v); }}
                     style={{ width:46,height:28,borderRadius:14,border:"none",cursor:"pointer",position:"relative",background:hideOnOpen ? navAccent : subbg,flexShrink:0 }}>
                     <span style={{ position:"absolute",top:3,left:hideOnOpen ? 21 : 3,width:22,height:22,borderRadius:"50%",background:hideOnOpen ? onAccent(navAccent) : textMute,transition:"left 0.15s" }}/>
                   </button>
@@ -7385,7 +7522,7 @@ export default function App() {
                   </button>
                 </SettingsSection>
 
-                <p style={{ margin:"16px 0 0",fontSize:11,color:textMute,textAlign:"center" }}>mySpendr 2.0 (v4.4) · your money, your streak</p>
+                <p style={{ margin:"16px 0 0",fontSize:11,color:textMute,textAlign:"center" }}>mySpendr 2.0 (v4.6) · your money, your streak</p>
               </div>
             </div>
           </>
