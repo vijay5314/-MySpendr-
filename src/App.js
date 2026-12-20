@@ -27,8 +27,9 @@ const KEYS = {
   FRIENDS:    "myspendr_friends_v1",
   SPLITS:     "myspendr_splits_v1",
   THEME_STYLE:"myspendr_theme_style_v1",
-  SIMPLE:     "myspendr_simple_v1",
   PRIVACY:    "myspendr_privacy_v1",
+  HIDE_ON_OPEN: "myspendr_hide_on_open_v1",
+  ALERT_PREFS:  "myspendr_alert_prefs_v1",
   TRAVEL_MODE:"myspendr_travel_mode_v1",
   CARDS:      "myspendr_cards_v1",
   ACTIVITY:   "myspendr_activity_v1",
@@ -158,14 +159,18 @@ function sanitizeBanks(raw) {
   return list;
 }
 function sanitizePot(raw, defaults) {
+  // Gold used to be grams × a rate typed by hand, which went stale. Its value
+  // is now folded into Investments once, so net worth doesn't change.
+  if (raw && typeof raw === "object" && asNumber(raw.goldGrams, 0) > 0 && asNumber(raw.goldRate, 0) > 0) {
+    raw = { ...raw, investments: asNumber(raw.investments, 0) + Math.round(asNumber(raw.goldGrams, 0) * asNumber(raw.goldRate, 0)), goldGrams: 0, goldRate: 0 };
+  }
   const o = asObject(raw);
   return {
     ...defaults, ...o,
     usableCash:  Math.max(0, asNumber(o.usableCash, 0)),
     savings:     Math.max(0, asNumber(o.savings, 0)),
     investments: Math.max(0, asNumber(o.investments, 0)),
-    goldGrams:   Math.max(0, asNumber(o.goldGrams, 0)),
-    goldRate:    Math.max(0, asNumber(o.goldRate, 0)),
+
     incomes: asArray(o.incomes).filter(i => i && typeof i === "object").map(i => ({
       id: i.id != null ? i.id : uid(),
       label: typeof i.label === "string" ? i.label : "Income",
@@ -236,14 +241,14 @@ function sanitizeActivity(raw) {
     .slice(0, 500);
 }
 const ACTIVITY_META = {
-  adjust:   { icon:"✏️", label:"Balance adjusted" },
-  transfer: { icon:"⇄",  label:"Transfer" },
-  in:       { icon:"⬇",  label:"Money in" },
-  refund:   { icon:"↩",  label:"Refund" },
-  card:     { icon:"💳", label:"Card payment" },
-  move:     { icon:"🏦", label:"Moved" },
-  goal:     { icon:"🎯", label:"Goal" },
-  import:   { icon:"📄", label:"Statement import" },
+  adjust:   { icon:"edit",     label:"Balance adjusted" },
+  transfer: { icon:"repeat",   label:"Transfer" },
+  in:       { icon:"download", label:"Money in" },
+  refund:   { icon:"refund",   label:"Refund" },
+  card:     { icon:"card",     label:"Card payment" },
+  move:     { icon:"bank",     label:"Moved" },
+  goal:     { icon:"target",   label:"Goal" },
+  import:   { icon:"file",     label:"Statement import" },
 };
 const UPI_RE = /^[\w.\-]{2,256}@[a-zA-Z][a-zA-Z0-9.\-]{1,63}$/;
 function upiLink(vpa, name, amount, note) {
@@ -272,6 +277,7 @@ function sanitizeCategories(raw, paletteLen) {
       colorIdx: Number.isFinite(Number(c.colorIdx)) ? Number(c.colorIdx) : i % paletteLen,
       excludeFromBudget: !!c.excludeFromBudget,
       limit: Math.max(0, asNumber(c.limit, 0)),   // optional monthly cap for this category
+      icon: typeof c.icon === "string" && c.icon ? c.icon : "",
     }))
     .filter(c => (seen.has(c.name) ? false : (seen.add(c.name), true)));
 }
@@ -681,10 +687,10 @@ function StreakCard({ streak, todayLogged, last14, freezeData, canFreeze, freeze
             cursor: canFreeze ? "pointer" : "default",
             display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap",
           }}>
-          🛡️ <span style={{ fontFamily: "'DM Mono',monospace", fontSize: 12 }}>{freezeData.available}/{freezeData.earned}</span>
+          <Glyph d={ICON_PATHS.shield} size={15}/> <span style={{ fontFamily: "'DM Mono',monospace", fontSize: 12 }}>{freezeData.available}/{freezeData.earned}</span>
         </button>
       </div>
-      {freezeHint && <p style={{ margin:"10px 0 0",fontSize:11,color:"#f59e0b",fontWeight:600 }}>🛡️ {freezeHint}</p>}
+      {freezeHint && <p style={{ margin:"10px 0 0",fontSize:11,color:"#f59e0b",fontWeight:600 }}>{freezeHint}</p>}
     </div>
   );
 }
@@ -1065,33 +1071,14 @@ const DEFAULT_CATEGORIES = [
 ];
 const DEFAULT_POT = {
   usableCash:0,usableBank:0,savings:0,investments:0,gold:0,
-  goldGrams:0,goldRate:0,goldRateUpdatedOn:null,
+
   incomes:[{id:1,label:"Salary",amount:0,frequency:"Monthly",active:true}],
   extras:[],
 };
 const RECUR_FREQ = ["Monthly","Weekly","Yearly"];
 const AVATAR_COLORS = ["#4f46e5","#7c3aed","#db2777","#059669","#d97706","#dc2626","#0891b2"];
 const RETRO_AVATAR_COLORS = ["#f2a25e","#5cc9c6","#f6da6e","#7ec9e8","#f28b6b","#8fd9c4","#e0c088"];
-const AVATAR_OPTIONS = [
-  { id:"initials", label:"Initials", emoji:null },
-  { id:"😊", label:"😊", emoji:"😊" },
-  { id:"😎", label:"😎", emoji:"😎" },
-  { id:"🤑", label:"🤑", emoji:"🤑" },
-  { id:"🦁", label:"🦁", emoji:"🦁" },
-  { id:"🐯", label:"🐯", emoji:"🐯" },
-  { id:"🦊", label:"🦊", emoji:"🦊" },
-  { id:"🐼", label:"🐼", emoji:"🐼" },
-  { id:"🐸", label:"🐸", emoji:"🐸" },
-  { id:"🦄", label:"🦄", emoji:"🦄" },
-  { id:"🐲", label:"🐲", emoji:"🐲" },
-  { id:"🚀", label:"🚀", emoji:"🚀" },
-  { id:"⚡", label:"⚡", emoji:"⚡" },
-  { id:"🔥", label:"🔥", emoji:"🔥" },
-  { id:"💎", label:"💎", emoji:"💎" },
-  { id:"👑", label:"👑", emoji:"👑" },
-  { id:"🎯", label:"🎯", emoji:"🎯" },
-  { id:"🏎️", label:"🏎️", emoji:"🏎️" },
-];
+const AVATAR_OPTIONS = [{ id:"initials", label:"Initials", emoji:null }];
 
 function avatarColor(name, retro) {
   const palette = retro ? RETRO_AVATAR_COLORS : AVATAR_COLORS;
@@ -1325,7 +1312,7 @@ class ErrorBoundary extends React.Component {
       const btn = { border:"none", borderRadius:12, padding:"10px 18px", fontSize:14, fontWeight:600, cursor:"pointer" };
       return (
         <div style={{ minHeight: "100vh", background: dark ? tn("#030712") : "#f8fafc", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 32, fontFamily: "'DM Sans', sans-serif" }}>
-          <div style={{ fontSize: 48, marginBottom: 16 }}>⚠️</div>
+          <div style={{ marginBottom: 16 }}><IconTile d={ICON_PATHS.alert} size={56}/></div>
           <h2 style={{ margin: "0 0 8px", color: dark ? "#f9fafb" : tn("#111827"), fontSize: 20, fontWeight: 700 }}>Something went wrong</h2>
           <p style={{ margin: "0 0 24px", color: "#6b7280", fontSize: 14, textAlign: "center", maxWidth: 320 }}>
             {this.state.error.message || "An unexpected error occurred."}
@@ -1455,7 +1442,7 @@ function ReminderBanner({ item, onDismiss, onPay, dark }) {
     <div style={{ overflow:"hidden",marginBottom:8,opacity:dismissed?0:1,transition:"opacity 0.2s" }}>
       <div onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd}
         style={{ background:bg,border:`1px solid ${borderC}`,borderRadius:14,padding:"10px 14px",display:"flex",alignItems:"center",gap:10,transform:`translateX(${offset}px)`,transition:offset===0?"transform 0.3s":"none",cursor:"grab",userSelect:"none" }}>
-        <div style={{ fontSize:20,flexShrink:0 }}>{isOverdue?"⚠️":isDueToday?"🔔":"⏰"}</div>
+        <span style={{ flexShrink:0,display:"flex",color:accent }}><Glyph d={isOverdue?ICON_PATHS.alert:isDueToday?ICON_PATHS.bell:ICON_PATHS.clock} size={20}/></span>
         <div style={{ flex:1,minWidth:0 }}>
           <div style={{ display:"flex",alignItems:"center",gap:6,marginBottom:2 }}>
             <span style={{ fontSize:14,fontWeight:700,color:accent }}>{item.name}</span>
@@ -1612,7 +1599,7 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
     <div className={isRetro?"retro-sharp":undefined} style={{ minHeight:"100vh",background:bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",fontFamily:"'DM Sans',sans-serif",padding:24 }}>
       {isRetro && <style>{`.retro-sharp, .retro-sharp *, .retro-sharp *::before, .retro-sharp *::after { border-radius:0 !important; } .retro-sharp { font-family:'Space Grotesk','DM Sans',sans-serif !important; } .retro-sharp [style*="monospace"] { font-family:'Space Mono',monospace !important; }`}</style>}
       <div style={{ width:"100%",maxWidth:320,display:"flex",flexDirection:"column",alignItems:"center",gap:12 }}>
-        <div style={{ fontSize:56 }}>🔑</div>
+        <IconTile d={ICON_PATHS.key} size={64} round={20}/>
         <h1 style={{ margin:0,fontSize:22,fontWeight:isRetro?800:700,color:textMain,textAlign:"center",letterSpacing:"-0.5px" }}>Enable Face ID / Fingerprint?</h1>
         <p style={{ margin:"0 0 24px",fontSize:13,color:textMute,textAlign:"center",lineHeight:1.6 }}>Skip the PIN next time and unlock instantly with your device biometrics.</p>
         {bioError && <p style={{ margin:"0 0 8px",fontSize:12,color:"#ef4444",textAlign:"center" }}>{bioError}</p>}
@@ -1639,7 +1626,7 @@ function PinLock({ onUnlock, dark, accent, isRetro, userName }) {
         ${isRetro ? `.retro-sharp, .retro-sharp *, .retro-sharp *::before, .retro-sharp *::after { border-radius:0 !important; } .retro-sharp { font-family:'Space Grotesk','DM Sans',sans-serif !important; } .retro-sharp [style*="monospace"] { font-family:'Space Mono',monospace !important; }` : ``}
       `}</style>
       <div style={{ width:"100%",maxWidth:320,display:"flex",flexDirection:"column",alignItems:"center",gap:8 }}>
-        <div style={{ fontSize:48,marginBottom:4 }}>🔐</div>
+        <div style={{ marginBottom:4 }}><IconTile d={ICON_PATHS.lock} size={60} round={18}/></div>
         <h1 style={{ margin:0,fontSize:22,fontWeight:isRetro?800:700,color:textMain,letterSpacing:"-0.5px",textAlign:"center" }}>{title}</h1>
         <p style={{ margin:"0 0 28px",fontSize:13,color:textMute,textAlign:"center" }}>{subtitle}</p>
         {lockedOut && (
@@ -1789,69 +1776,6 @@ function CategoryBubbles({ categories, catTotals, getCatStyle, getCatAccent, onS
     </div>
   );
 }
-
-// ════════════════════════════════════════════════════════════════════════════
-// SPENDING TREND CHART
-// ════════════════════════════════════════════════════════════════════════════
-function SpendingTrendChart({ data, dark, cardBg, border, textMute, textMain, isRetro }) {
-  const { border: cardBorder, shadow: cardShadow, radius: R_card } = cardChrome(isRetro, border);
-  const max = Math.max(...data.map(d => d.total), 1);
-  const H=90, BAR_W=32, GAP=8;
-  const total6 = data.reduce((s,d) => s+d.total, 0);
-  const nonZero = data.filter(d => d.total>0).length;
-  const avg6 = nonZero > 0 ? Math.round(total6/nonZero) : 0;
-  const current = data[data.length-1]?.total || 0;
-  const prev = data[data.length-2]?.total || 0;
-  const trend = prev > 0 ? Math.round(((current-prev)/prev)*100) : 0;
-
-  return (
-    <div style={{ background:cardBg,border:cardBorder,borderRadius:R_card,padding:"14px 16px",marginBottom:12,boxShadow:cardShadow }}>
-      <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:14 }}>
-        <div>
-          <p style={{ margin:0,fontSize:11,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.08em",color:textMute }}>6-Month Trend</p>
-          <p style={{ margin:"3px 0 0",fontSize:20,fontWeight:800,fontFamily:"'DM Mono',monospace",color:textMain }}>₹{current.toLocaleString("en-IN")}</p>
-        </div>
-        <div style={{ textAlign:"right" }}>
-          {prev > 0 && (
-            <span style={{ fontSize:12,fontWeight:700,padding:"3px 8px",borderRadius:99,background:trend>0?(dark?"#450a0a":"#fff1f2"):(dark?"#052e16":"#dcfce7"),color:trend>0?"#ef4444":"#16a34a" }}>
-              {trend>0?"+":""}{trend}% vs last month
-            </span>
-          )}
-          <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>Avg ₹{avg6.toLocaleString("en-IN")}/mo</p>
-        </div>
-      </div>
-      <svg width="100%" viewBox={`0 0 ${(BAR_W+GAP)*6-GAP+40} ${H+30}`} style={{ overflow:"visible" }}>
-        {data.map((d,i) => {
-          const x = i*(BAR_W+GAP);
-          const barH = max>0?Math.max(4,Math.round((d.total/max)*(H-10))):4;
-          const y = H-barH;
-          const isActive = d.isCurrent;
-          const col = isActive?(dark?"#818cf8":"#4f46e5"):(dark?tn("#374151"):"#e5e7eb");
-          return (
-            <g key={d.label}>
-              <rect x={x} y={y} width={BAR_W} height={barH} rx={6} fill={col} style={{ transition:"height 0.5s,y 0.5s" }}/>
-              {d.total>0 && (
-                <text x={x+BAR_W/2} y={y-5} textAnchor="middle" style={{ fontSize:10,fill:isActive?(dark?"#818cf8":"#4f46e5"):textMute,fontFamily:"DM Mono,monospace",fontWeight:isActive?700:500 }}>
-                  {d.total>=1000?(d.total/1000).toFixed(d.total%1000===0?0:1)+"k":d.total}
-                </text>
-              )}
-              <text x={x+BAR_W/2} y={H+14} textAnchor="middle" style={{ fontSize:10,fill:isActive?(dark?"#f9fafb":tn("#111827")):textMute,fontWeight:isActive?700:400,fontFamily:"DM Sans,sans-serif" }}>
-                {d.label}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
-    </div>
-  );
-}
-
-// ════════════════════════════════════════════════════════════════════════════
-// EXPENSE DATE LIST
-// ════════════════════════════════════════════════════════════════════════════
-// Collapsible group used in the Settings sheet (Modes / Themes / Security),
-// so related toggles sit under one header instead of each being its own
-// full-width row — keeps the sheet scannable as more toggles get added.
 function SettingsSection({ title, icon, open, onToggle, border, textMain, textMute, children }) {
   return (
     <div style={{ borderBottom:`1px solid ${border}` }}>
@@ -1939,7 +1863,7 @@ function ExpenseDateList({ grouped, dailyTotal, today, dark, cardBg, border, sub
                         ); })()}
                         {item.trip && (
                           <span style={{ display:"flex",alignItems:"center",gap:2,fontSize:10,fontWeight:600,padding:"1px 5px",borderRadius:6,background:dark?"rgba(249,115,22,0.15)":"#fff7ed",color:"#f97316" }}>
-                            ✈️ {item.trip}
+                            {item.trip}
                           </span>
                         )}
                         {Number(item.refunded) > 0 && (
@@ -1966,245 +1890,6 @@ function ExpenseDateList({ grouped, dailyTotal, today, dark, cardBg, border, sub
   );
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// VOICE LOGGER
-// ════════════════════════════════════════════════════════════════════════════
-function VoiceLogger({ categories, onAdd, dark, cardBg, border, textMute, textMain, inputBg, inputBorder, accent, isRetro }) {
-  const { border: cardBorder, shadow: cardShadow, radius: R_card } = cardChrome(isRetro, border);
-  const safeAccent = accent || "#4f46e5";
-  const [listening, setListening] = useState(false);
-  const [transcript, setTranscript] = useState("");
-  const [parsed, setParsed] = useState(null);
-  const [error, setError] = useState("");
-  const [supported] = useState(() => !!(window.SpeechRecognition || window.webkitSpeechRecognition));
-  const recRef = useRef(null);
-
-  function parseVoice(text) {
-    const t = text.toLowerCase();
-    const amtMatch = t.match(/[₹rs\s]*([\d,]+(?:\.\d+)?)/);
-    const amount = amtMatch ? parseFloat(amtMatch[1].replace(/,/g,"")) : null;
-    const catNames = categories.map(c => c.name.toLowerCase());
-    let category = categories.find(c => c.name === "Others")?.name || categories[0]?.name || "";
-    for (const c of catNames) {
-      if (t.includes(c)) { category = categories.find(x => x.name.toLowerCase()===c)?.name || category; break; }
-    }
-    // Escape regex characters: a category like "C++" used to throw here.
-    const catPattern = new RegExp(category.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-    const note = text.replace(/[₹\d,.]+/g,"").replace(catPattern,"").trim().replace(/\s+/g," ").slice(0,60) || "";
-    return { amount, category, note };
-  }
-
-  function start() {
-    if (!supported) { setError("Voice not supported in this browser. Try Chrome."); return; }
-    setError(""); setTranscript(""); setParsed(null);
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    const rec = new SR();
-    rec.lang = "en-IN"; rec.interimResults = true; rec.maxAlternatives = 1;
-    recRef.current = rec;
-    rec.onresult = (e) => {
-      const t = Array.from(e.results).map(r => r[0].transcript).join("");
-      setTranscript(t);
-      if (e.results[e.results.length-1].isFinal) { setParsed(parseVoice(t)); setListening(false); }
-    };
-    rec.onerror = (e) => { setError("Mic error: " + e.error); setListening(false); };
-    rec.onend = () => setListening(false);
-    rec.start(); setListening(true);
-  }
-  function stop() { recRef.current?.stop(); setListening(false); }
-  function confirm() { if (parsed?.amount) onAdd(parsed); }
-  function reset() { setTranscript(""); setParsed(null); setError(""); }
-
-  const inputStyle = { background:inputBg,border:`1px solid ${inputBorder}`,color:textMain,borderRadius:12,padding:"8px 12px",fontSize:14,outline:"none",width:"100%",boxSizing:"border-box" };
-
-  return (
-    <div style={{ background:cardBg,border:cardBorder,borderRadius:R_card,padding:16,marginBottom:12,boxShadow:cardShadow }}>
-      <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:12 }}>
-        <MicIcon size={18}/><span style={{ fontSize:14,fontWeight:700,color:textMain }}>Voice Log</span>
-        <span style={{ fontSize:11,color:textMute,marginLeft:"auto" }}>Say amount + category + note</span>
-      </div>
-      {!supported && <p style={{ margin:0,fontSize:13,color:"#ef4444" }}>Not supported - use Chrome on Android/iOS</p>}
-      {supported && (
-        <>
-          <button onClick={listening?stop:start}
-            style={{ width:"100%",padding:"14px",borderRadius:14,border:"none",cursor:"pointer",background:listening?"#ef4444":safeAccent,color:listening?"#fff":onAccent(safeAccent),fontSize:15,fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center",gap:8,boxShadow:listening?"0 0 0 4px rgba(239,68,68,0.25)":"none",transition:"all 0.2s" }}>
-            <MicIcon size={18}/>{listening?"Stop Listening":"Tap to Speak"}
-          </button>
-          {listening && <div style={{ textAlign:"center",fontSize:12,color:safeAccent,marginTop:8,fontWeight:500 }}>🎙 Listening… speak now</div>}
-          {transcript && <div style={{ marginTop:10,padding:"10px 12px",background:dark?tn("#1f2937"):"#f8fafc",borderRadius:10,fontSize:13,color:textMute,fontStyle:"italic" }}>"{transcript}"</div>}
-          {error && <p style={{ margin:"8px 0 0",fontSize:12,color:"#ef4444" }}>{error}</p>}
-          {parsed?.amount && (
-            <div style={{ marginTop:12,padding:"12px",background:dark?"#052e16":"#f0fdf4",borderRadius:12,border:dark?"1px solid #065f46":"1px solid #bbf7d0" }}>
-              <p style={{ margin:"0 0 6px",fontSize:12,color:textMute,fontWeight:600 }}>Detected - confirm to add:</p>
-              <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8 }}>
-                <div><p style={{ margin:"0 0 3px",fontSize:11,color:textMute }}>Amount</p><p style={{ margin:0,fontSize:18,fontWeight:800,color:"#16a34a",fontFamily:"monospace" }}>₹{parsed.amount.toLocaleString("en-IN")}</p></div>
-                <div><p style={{ margin:"0 0 3px",fontSize:11,color:textMute }}>Category</p>
-                  <select value={parsed.category} onChange={e => setParsed(p => ({ ...p, category:e.target.value }))} style={{ ...inputStyle,padding:"4px 8px",fontSize:13 }}>
-                    {categories.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
-                  </select>
-                </div>
-              </div>
-              {parsed.note && <p style={{ margin:"0 0 8px",fontSize:12,color:textMute }}>Note: {parsed.note}</p>}
-              <div style={{ display:"flex",gap:8 }}>
-                <button onClick={confirm} style={{ flex:1,padding:"10px",borderRadius:12,border:"none",background:"#16a34a",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer" }}>✓ Add Expense</button>
-                <button onClick={reset} style={{ padding:"10px 14px",borderRadius:12,border:cardBorder,background:"none",color:textMute,cursor:"pointer" }}>✕</button>
-              </div>
-            </div>
-          )}
-          {parsed && !parsed.amount && <p style={{ margin:"8px 0 0",fontSize:12,color:"#ef4444" }}>Couldn't detect an amount. Try: "450 food lunch"</p>}
-        </>
-      )}
-    </div>
-  );
-}
-
-// ════════════════════════════════════════════════════════════════════════════
-// RECEIPT SCANNER
-// ════════════════════════════════════════════════════════════════════════════
-function ReceiptScanner({ categories, onAdd, dark, cardBg, border, textMute, textMain, inputBg, inputBorder, accent, isRetro }) {
-  const { border: cardBorder, shadow: cardShadow, radius: R_card } = cardChrome(isRetro, border);
-  const safeAccent = accent || "#4f46e5";
-  const [scanning, setScanning] = useState(false);
-  const [preview, setPreview] = useState(null);
-  const [parsed, setParsed] = useState(null);
-  const [progress, setProgress] = useState("");
-  const [error, setError] = useState("");
-  const fileRef = useRef(null);
-
-  function parseReceiptText(text) {
-    const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
-    const numsIn = l => (l.match(/\d[\d,]*(?:\.\d{1,2})?/g) || [])
-      .map(n => parseFloat(n.replace(/,/g, "")))
-      .filter(v => v > 0 && v < MAX_AMOUNT);
-    // Prefer the number on a "total" line, scanning from the bottom (the grand
-    // total is usually last). The largest number on a receipt is often a bill
-    // or GST number, so that's only the fallback.
-    const totalRe = /(grand\s*total|net\s*(amount|payable)|amount\s*payable|total\s*amount|total|amount\s*due)/i;
-    let amount = null;
-    for (let i = lines.length - 1; i >= 0 && amount == null; i--) {
-      if (totalRe.test(lines[i]) && !/sub\s*-?\s*total/i.test(lines[i])) {
-        const v = numsIn(lines[i]);
-        if (v.length) amount = v[v.length - 1];
-      }
-    }
-    if (amount == null) {
-      // Fallback: largest figure, ignoring long digit runs (phone/bill numbers).
-      const all = lines.flatMap(l => (l.match(/\d[\d,]*(?:\.\d{1,2})?/g) || [])
-        .filter(n => n.replace(/[,.]/g, "").length <= 7)
-        .map(n => parseFloat(n.replace(/,/g, "")))
-        .filter(v => v > 0 && v < MAX_AMOUNT));
-      amount = all.length ? Math.max(...all) : null;
-    }
-    const lower = text.toLowerCase();
-    let category = categories.find(c => c.name === "Others")?.name || categories[0]?.name || "Others";
-    const hints = CATEGORY_HINTS.map(h => h.words);
-    const catNames = CATEGORY_HINTS.map(h => h.cat);
-    for (let i = 0; i < hints.length; i++) {
-      if (hints[i].some(k => lower.includes(k))) {
-        const match = categories.find(c => c.name===catNames[i]) || categories.find(c => c.name.toLowerCase()===catNames[i].toLowerCase());
-        if (match) { category = match.name; break; }
-      }
-    }
-    const note = lines.find(l => !/^[\d\s.,:₹Rs/-]+$/.test(l) && l.length>2 && l.length<50) || "";
-    return { amount, category, note };
-  }
-
-  async function handleFile(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-    setError(""); setParsed(null);
-    setPreview(URL.createObjectURL(file));
-    setScanning(true); setProgress("Loading OCR engine…");
-    try {
-      if (!window.Tesseract) {
-        await new Promise((res,rej) => {
-          const s = document.createElement("script");
-          s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
-          s.onload = res; s.onerror = () => rej(new Error("Failed to load Tesseract"));
-          document.head.appendChild(s);
-        });
-      }
-      setProgress("Reading receipt…");
-      const result = await window.Tesseract.recognize(file, "eng", {
-        logger: m => { if (m.status==="recognizing text") setProgress(`Scanning… ${Math.round(m.progress*100)}%`); }
-      });
-      setParsed(parseReceiptText(result.data.text));
-      setProgress("");
-    } catch (err) {
-      setError("OCR failed: " + err.message);
-      setProgress("");
-    } finally {
-      setScanning(false);
-      if (fileRef.current) fileRef.current.value = "";
-    }
-  }
-
-  function reset() { setPreview(null); setParsed(null); setError(""); setProgress(""); }
-
-  const inputStyle = { background:inputBg,border:`1px solid ${inputBorder}`,color:textMain,borderRadius:12,padding:"8px 12px",fontSize:14,outline:"none",width:"100%",boxSizing:"border-box" };
-
-  return (
-    <div style={{ background:cardBg,border:cardBorder,borderRadius:R_card,padding:16,marginBottom:12,boxShadow:cardShadow }}>
-      <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:12 }}>
-        <CameraIcon size={18}/><span style={{ fontSize:14,fontWeight:700,color:textMain }}>Receipt Scanner</span>
-        <span style={{ fontSize:11,color:textMute,marginLeft:"auto" }}>OCR · fully local</span>
-      </div>
-      {!preview && (
-        <button onClick={() => fileRef.current?.click()}
-          style={{ width:"100%",padding:"20px",borderRadius:14,border:`2px dashed ${border}`,background:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:8,color:textMute }}>
-          <CameraIcon size={32}/>
-          <span style={{ fontSize:14,fontWeight:600,color:textMute }}>Take Photo or Upload</span>
-          <span style={{ fontSize:12 }}>Tap to open camera / gallery</span>
-        </button>
-      )}
-      <input ref={fileRef} type="file" accept="image/*" capture="environment" onChange={handleFile} style={{ display:"none" }}/>
-      {preview && (
-        <div style={{ position:"relative",marginBottom:12 }}>
-          <img src={preview} alt="receipt" style={{ width:"100%",borderRadius:12,maxHeight:200,objectFit:"cover" }}/>
-          <button onClick={reset} style={{ position:"absolute",top:8,right:8,background:"rgba(0,0,0,0.6)",border:"none",borderRadius:99,padding:"4px 8px",color:"#fff",cursor:"pointer",fontSize:12 }}>✕ Clear</button>
-        </div>
-      )}
-      {scanning && (
-        <div style={{ textAlign:"center",padding:"16px 0" }}>
-          <div style={{ fontSize:24,marginBottom:6 }}>🔍</div>
-          <p style={{ margin:0,fontSize:13,color:safeAccent,fontWeight:600 }}>{progress||"Processing…"}</p>
-          <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>This may take 5-10 seconds</p>
-        </div>
-      )}
-      {error && <p style={{ margin:"8px 0",fontSize:12,color:"#ef4444" }}>{error}</p>}
-      {parsed && (
-        <div style={{ padding:"12px",background:dark?"#052e16":"#f0fdf4",borderRadius:12,border:dark?"1px solid #065f46":"1px solid #bbf7d0" }}>
-          <p style={{ margin:"0 0 8px",fontSize:12,color:textMute,fontWeight:600 }}>Detected from receipt:</p>
-          <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8 }}>
-            <div>
-              <p style={{ margin:"0 0 3px",fontSize:11,color:textMute }}>Amount</p>
-              <input type="number" inputMode="decimal" value={parsed.amount||""} onChange={e => setParsed(p => ({ ...p,amount:Number(e.target.value) }))} style={{ ...inputStyle,fontWeight:700,color:"#16a34a" }}/>
-            </div>
-            <div>
-              <p style={{ margin:"0 0 3px",fontSize:11,color:textMute }}>Category</p>
-              <select value={parsed.category} onChange={e => setParsed(p => ({ ...p,category:e.target.value }))} style={inputStyle}>
-                {categories.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
-              </select>
-            </div>
-          </div>
-          <div style={{ marginBottom:8 }}>
-            <p style={{ margin:"0 0 3px",fontSize:11,color:textMute }}>Note</p>
-            <input value={parsed.note||""} onChange={e => setParsed(p => ({ ...p,note:e.target.value }))} placeholder="Add note" style={inputStyle}/>
-          </div>
-          {!parsed.amount && <p style={{ margin:"0 0 8px",fontSize:12,color:"#f97316" }}>⚠️ No amount detected - enter manually above</p>}
-          <div style={{ display:"flex",gap:8 }}>
-            <button onClick={() => { if (parsed?.amount) onAdd(parsed); }} disabled={!parsed.amount}
-              style={{ flex:1,padding:"10px",borderRadius:12,border:"none",background:parsed.amount?"#16a34a":"#9ca3af",color:"#fff",fontSize:14,fontWeight:700,cursor:parsed.amount?"pointer":"not-allowed" }}>✓ Add Expense</button>
-            <button onClick={reset} style={{ padding:"10px 14px",borderRadius:12,border:cardBorder,background:"none",color:textMute,cursor:"pointer" }}>✕</button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ════════════════════════════════════════════════════════════════════════════
-// EMI TAB
-// ════════════════════════════════════════════════════════════════════════════
 function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inputBorder, showToast, today, accent, emis: emisProp, setEmis: setEmisProp, mny, isRetro, onPayEmi, onMarkPaid }) {
   const { border: cardBorder, shadow: cardShadow, radius: R_card } = cardChrome(isRetro, border);
   const safeAccent = accent || "#4f46e5";
@@ -2270,7 +1955,7 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
             <p style={{ margin:0,fontSize:11,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.08em",color:dark?"#93c5fd":"#2563eb" }}>Total EMI / Month</p>
             <p className={mny} style={{ margin:"4px 0 0",fontSize:28,fontWeight:800,fontFamily:"monospace",color:dark?"#93c5fd":"#1d4ed8",letterSpacing:"-1px" }}>₹{totalEmi.toLocaleString("en-IN")}</p>
           </div>
-          <div style={{ fontSize:36 }}>🏦</div>
+          <IconTile d={ICON_PATHS.bank} size={44}/>
         </div>
       )}
       {!showForm
@@ -2305,7 +1990,7 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
       }
       {emis.length===0 && !showForm && (
         <div style={{ background:cardBg,border:cardBorder,borderRadius:R_card,padding:40,textAlign:"center",boxShadow:cardShadow }}>
-          <div style={{ fontSize:40,marginBottom:8 }}>🏦</div>
+          <div style={{ marginBottom:8 }}><IconTile d={ICON_PATHS.bank} size={52}/></div>
           <p style={{ margin:0,fontSize:14,fontWeight:600,color:textMain }}>No loans tracked yet</p>
           <p style={{ margin:"4px 0 0",fontSize:12,color:textMute }}>Add home loan, car loan, personal loan EMIs</p>
         </div>
@@ -2335,7 +2020,7 @@ function EmiTab({ dark, cardBg, border, textMute, textMain, subbg, inputBg, inpu
                   <p className={mny} style={{ margin:0,fontSize:20,fontWeight:800,color:safeAccent,fontFamily:"monospace" }}>₹{loan.emi.toLocaleString("en-IN")}<span style={{ fontSize:11,color:textMute,fontWeight:400 }}>/mo</span></p>
                   {paidThisMonth && !behind && <span style={{ fontSize:11,color:"#16a34a",fontWeight:600 }}>✓ Paid this month</span>}
                   {behind && <span style={{ fontSize:11,color:"#dc2626",fontWeight:700,display:"block" }}>{dueLabel} EMI unpaid</span>}
-                  {fullyPaid && <span style={{ fontSize:11,color:"#16a34a",fontWeight:700,display:"block" }}>🎉 Fully repaid</span>}
+                  {fullyPaid && <span style={{ fontSize:11,color:"#16a34a",fontWeight:700,display:"block" }}>Fully repaid</span>}
                 </div>
               </div>
               <div style={{ marginBottom:8 }}>
@@ -2507,7 +2192,7 @@ function MonthlyReport({ month, expenses, pot, banks, cards, excludedCats, getCa
     <div style={{ marginBottom: 12 }}>
       <button onClick={() => setOpen(o => !o)}
         style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", background: cardBg, border: cardBorder, borderRadius: R_card === 0 ? 0 : (open ? "16px 16px 0 0" : 16), boxShadow: open ? "none" : cardShadow, padding: "10px 14px", cursor: "pointer" }}>
-        <span style={{ fontSize: 13, fontWeight: 600, color: textMain }}>📊 {label} report</span>
+        <span style={{ fontSize: 13, fontWeight: 600, color: textMain }}>{label} report</span>
         <div style={{ transform: open ? "rotate(180deg)" : "rotate(0deg)", transition: "transform 0.2s" }}><ChevDown color={textMute} /></div>
       </button>
       {open && (
@@ -2653,8 +2338,75 @@ const CAT_GLYPHS = {
   bills:         "M6 2h12v20l-3-2-3 2-3-2-3 2zM9 7h6M9 11h6M9 15h4",
   entertainment: "M4 5h16v14H4zM4 9h16M8 5v4M12 5v4M16 5v4",
   health:        "M12 21s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.6-7 10-7 10z",
-  others:        "M5 5h4v4H5zM15 5h4v4h-4zM5 15h4v4H5zM15 15h4v4h-4z",
+  others:        "M5 12h.01M12 12h.01M19 12h.01",
+  rent:          "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z",
+  education:     "M2 9l10-5 10 5-10 5zM6 11v5c3 2 9 2 12 0v-5",
+  gifts:         "M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8S10 3 7.5 4.5 9 8 12 8zm0 0s2-5 4.5-3.5S15 8 12 8z",
+  fuel:          "M4 21V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16M3 21h13M4 10h11M15 8l3 3v7a1.5 1.5 0 0 0 3 0V9l-3-3",
+  transport:     "M6 4h12a2 2 0 0 1 2 2v10H4V6a2 2 0 0 1 2-2zM4 11h16M7 16v3M17 16v3M8 14h.01M16 14h.01",
+  phone:         "M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM11 18h2",
+  family:        "M9 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 21a6 6 0 0 1 12 0M17 11a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM15 21a5 5 0 0 1 7-4.6",
+  pets:          "M12 20c-3 0-5-1.5-5-4s2.5-4 5-4 5 1.5 5 4-2 4-5 4zM5 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM19 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM9 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM15 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4z",
+  investment:    "M22 7l-8.5 8.5-5-5L2 17M16 7h6v6",
 };
+const CAT_ICON_CHOICES = ["food","groceries","travel","transport","fuel","shopping","bills","rent","phone","entertainment","health","education","gifts","family","pets","investment","others"];
+// Picks a glyph for a category: its chosen icon, else a guess from its name.
+const CAT_ICON_HINTS = [
+  [/food|eat|dining|restaurant|swiggy|zomato|lunch|dinner|cafe|coffee/i, "food"],
+  [/grocer|kirana|vegetable|market|mart/i, "groceries"], [/travel|trip|flight|hotel|holiday/i, "travel"],
+  [/uber|ola|cab|auto|metro|bus|train|transport|commute/i, "transport"], [/fuel|petrol|diesel|gas/i, "fuel"],
+  [/shop|cloth|amazon|flipkart|myntra/i, "shopping"], [/bill|electric|water|internet|wifi|utilit|emi|loan/i, "bills"],
+  [/rent|house|home/i, "rent"], [/phone|mobile|recharge/i, "phone"], [/movie|entertain|fun|netflix|ott|game/i, "entertainment"],
+  [/health|medic|doctor|pharma|gym|fitness/i, "health"], [/educat|school|college|course|book|tuition/i, "education"],
+  [/gift|donat|charity/i, "gifts"], [/family|kids|child|parent/i, "family"], [/pet|dog|cat\b/i, "pets"],
+  [/invest|sip|mutual|stock|saving/i, "investment"],
+];
+function catGlyph(cat) {
+  const name = String(cat && cat.name || cat || "");
+  if (cat && cat.icon && CAT_GLYPHS[cat.icon]) return CAT_GLYPHS[cat.icon];
+  const direct = CAT_GLYPHS[name.toLowerCase()];
+  if (direct) return direct;
+  const hit = CAT_ICON_HINTS.find(([re]) => re.test(name));
+  return CAT_GLYPHS[hit ? hit[1] : "others"];
+}
+function Glyph({ d, color = "currentColor", size = 18, width = 1.8 }) {
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><path d={d}/></svg>;
+}
+const ICON_PATHS = {
+  lock: "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4",
+  hand: "M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 0 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.4l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-3.5-3.5",
+  chev: "M9 18l6-6-6-6", down: "M6 9l6 6 6-6", check: "M20 6 9 17l-5-5", plus: "M12 5v14M5 12h14",
+  card: "M2 5h20v14H2zM2 10h20M6 15h4", wallet: "M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4",
+  trend: "M22 7l-8.5 8.5-5-5L2 17M16 7h6v6", download: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2", shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z",
+  plane: "M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z",
+  file: "M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M9 13h6M9 17h6",
+  users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6",
+  repeat: "M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3",
+  grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  alert: "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
+  leaf: "M11 20A7 7 0 0 1 4 13c0-5 4-9 16-9 0 12-4 16-9 16zM4 21c3-6 7-9 12-11",
+  sparkle: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z",
+  flame: "M12 22a7 7 0 0 0 7-7c0-4-3-6-4-9-1 2-2 3-3 3 0-2-1-4-2-5-1 4-5 6-5 11a7 7 0 0 0 7 7z",
+  target: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z",
+  bank: "M3 21h18M5 21V10M19 21V10M9 21v-7M15 21v-7M2 10l10-6 10 6",
+  palette: "M12 22a10 10 0 1 1 10-10c0 3-2 4-4 4h-2a2 2 0 0 0-1 3.7A2 2 0 0 1 12 22zM7.5 10.5h.01M12 7.5h.01M16.5 10.5h.01",
+  bell: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0",
+  edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
+  refund: "M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3",
+  key: "M15 7a4 4 0 1 1-3.9 5H9v2H7v2H4v-3l6.1-6.1A4 4 0 0 1 15 7zM16 8h.01",
+  receipt: "M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6",
+  list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+  chart: "M3 3v18h18M7 15l4-4 3 3 6-6",
+  cal: "M3 4h18v17H3zM16 2v4M8 2v4M3 10h18",
+  bulb: "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z",
+};
+// A quiet icon tile for empty states and headers (replaces big emoji).
+function IconTile({ d, size = 48, color = "currentColor", tint = "rgba(127,127,127,0.12)", round = 14 }) {
+  return <span aria-hidden="true" style={{ display:"inline-flex",width:size,height:size,borderRadius:round,background:tint,alignItems:"center",justifyContent:"center",color,flexShrink:0 }}><Glyph d={d} size={Math.round(size * 0.46)}/></span>;
+}
 
 // ── Net worth tiers ────────────────────────────────────────────────────────
 // Bronze below ₹1 lakh, Silver from ₹1 lakh, Gold from ₹10 lakh. Each tier
@@ -2700,7 +2452,12 @@ const BANK_FINISHES = [
   { bg:"linear-gradient(125deg,#3B2550 0%,#1E1230 55%,#33204A 100%)", border:"#4E3468", sub:"#CBB8E0" },
   { bg:"linear-gradient(125deg,#1F4650 0%,#0F262C 55%,#1B3E46 100%)", border:"#2C5A66", sub:"#A9D3DC" },
 ];
-function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, retroInk, retroShadow }) {
+function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, retroInk, retroShadow, masked, onPeek }) {
+  // Press and hold a card to see its amounts for a few seconds while they're
+  // hidden. A hold doesn't also open the card.
+  const holdRef = useRef({ t: null, held: false });
+  function holdStart() { if (!masked || !onPeek) return; clearTimeout(holdRef.current.t); holdRef.current.held = false; holdRef.current.t = setTimeout(() => { holdRef.current.held = true; haptic(12); onPeek(); }, 450); }
+  function holdEnd() { clearTimeout(holdRef.current.t); }
   const [idx, setIdx] = useState(0);
   const ref = useRef(null);
   const stepOf = el => (el && el.firstElementChild ? el.firstElementChild.offsetWidth + 12 : 1);
@@ -2721,7 +2478,31 @@ function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, 
   const icon = (d, color) => <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink:0 }}><path d={d}/></svg>;
   const fmt = n => `₹${Math.round(Number(n) || 0).toLocaleString("en-IN")}`;
 
+  const peekChip = (ink, tint) => (
+    <span style={{ display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:600,background:tint,borderRadius:99,padding:"6px 11px",color:ink }}>
+      <Glyph d={ICON_PATHS.hand} color={ink} size={14}/>Hold to reveal
+    </span>
+  );
   function face(it) {
+    if (it.kind === "usable") { const t = TIERS[it.tier] || TIERS.silver; return {
+      style:{ background:t.card, color:t.ink },
+      body:(<>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start" }}>
+          <div style={{ minWidth:0 }}>
+            <p style={{ ...lab,color:t.sub }}>Usable now</p>
+            <p className={mny} style={{ margin:"6px 0 0",fontSize:34,fontWeight:600,letterSpacing:"-0.03em",lineHeight:1 }}>{fmt(it.amount)}</p>
+            <p style={{ margin:"7px 0 0",fontSize:12,color:t.sub,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{it.sources}</p>
+          </div>
+          <span style={{ width:38,height:38,borderRadius:"50%",background:"rgba(10,10,11,0.1)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}>
+            <Glyph d={masked ? ICON_PATHS.lock : ICON_PATHS.wallet} color={t.ink} size={17}/>
+          </span>
+        </div>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",gap:8 }}>
+          {masked ? peekChip(t.ink, "rgba(10,10,11,0.1)") : <p className={mny} style={{ margin:0,fontSize:12,color:t.sub }}>Spent today {fmt(it.today)}</p>}
+          <p style={{ margin:0,fontSize:11,fontWeight:600,letterSpacing:"0.18em",color:t.sub,textTransform:"uppercase" }}>{t.name}</p>
+        </div>
+      </>),
+    }; }
     if (it.kind === "networth") { const t = TIERS[it.tier] || TIERS.silver; const nextT = TIER_ORDER[TIER_ORDER.indexOf(it.tier) + 1]; return {
       style:{ background:t.card, color:t.ink },
       body:(<>
@@ -2735,10 +2516,11 @@ function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, 
         </div>
         <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-end",gap:8 }}>
           <div>
+            {masked ? peekChip(t.ink, "rgba(10,10,11,0.1)") : <>
             <p style={{ margin:0,fontSize:11,color:t.sub }}>{it.change != null ? "Since last month" : "Usable now"}</p>
             <p className={mny} style={{ margin:"2px 0 0",fontSize:15,fontWeight:600,color:it.change != null && it.change < 0 ? "#9B1C1C" : "#0B6B47" }}>
               {it.change != null ? `${it.change >= 0 ? "+" : "−"} ${fmt(Math.abs(it.change))}` : fmt(it.usable)}
-            </p>
+            </p></>}
           </div>
           <p style={{ margin:0,fontSize:12,fontWeight:600,letterSpacing:"0.18em",color:t.sub,textTransform:"uppercase",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",maxWidth:"55%" }}>{it.name}</p>
         </div>
@@ -2822,7 +2604,8 @@ function AccountStack({ items, mny, onOpen, textMain, textMute, border, accent, 
         {items.map(it => {
           const f = face(it);
           return (
-            <button key={it.key} onClick={() => onOpen(it)} aria-label={it.aria}
+            <button key={it.key} onClick={() => { if (holdRef.current.held) { holdRef.current.held = false; return; } onOpen(it); }} aria-label={it.aria}
+              onPointerDown={holdStart} onPointerUp={holdEnd} onPointerLeave={holdEnd} onPointerCancel={holdEnd} onContextMenu={e => { if (masked) e.preventDefault(); }}
               style={{ flex:"0 0 min(400px, calc(100% - 28px))",scrollSnapAlign:"start",height:196,borderRadius:22,padding:20,boxSizing:"border-box",
                 display:"flex",flexDirection:"column",justifyContent:"space-between",textAlign:"left",cursor:"pointer",border:"none",
                 boxShadow:it.kind === "add" ? "none" : "0 10px 24px rgba(0,0,0,0.35)",fontFamily:"inherit",...f.style,
@@ -3121,7 +2904,7 @@ function StatementImport({ categories, expenses, banks, cards, onImport, onClose
           ) : (
             <>
               <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:10 }}>
-                <span style={{ flex:1,fontSize:12,color:textMute,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>📄 {fileName}</span>
+                <span style={{ flex:1,fontSize:12,color:textMute,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{fileName}</span>
                 <button onClick={() => { setRows(null); setMap(null); }} style={btnSecondary}>Change file</button>
               </div>
               <p style={{ margin:"0 0 6px",fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",color:textMute }}>Columns</p>
@@ -3335,7 +3118,7 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
             <p className={mny} style={{ margin:"4px 0 0",fontSize:28,fontWeight:800,fontFamily:"'DM Mono',monospace",color:dark?"#c4b5fd":"#6d28d9",letterSpacing:"-1px" }}>₹{totalOutstanding.toLocaleString("en-IN")}</p>
             <p className={mny} style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>of ₹{totalLimit.toLocaleString("en-IN")} total limit</p>
           </div>
-          <div style={{ fontSize:36 }}>💳</div>
+          <IconTile d={ICON_PATHS.card} size={44}/>
         </div>
       )}
 
@@ -3363,7 +3146,7 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
 
       {cards.length===0 && !showForm && (
         <div style={{ background:cardBg,border:cardBorder,borderRadius:R_card,padding:40,textAlign:"center",boxShadow:cardShadow }}>
-          <div style={{ fontSize:40,marginBottom:8 }}>💳</div>
+          <div style={{ marginBottom:8 }}><IconTile d={ICON_PATHS.card} size={52}/></div>
           <p style={{ margin:0,fontSize:14,fontWeight:600,color:textMain }}>No credit cards yet</p>
           <p style={{ margin:"4px 0 0",fontSize:12,color:textMute }}>Track card spends, dues and bill payments</p>
         </div>
@@ -3484,7 +3267,7 @@ function CreditCardTab({ cards, setCards, expenses, banks, usableCash, payCardBi
                 </div>
                 {isValidAmount(payAmt) && Number(payAmt) < out && (
                   <p style={{ margin:"6px 0 0",fontSize:11,color:"#b45309",fontWeight:600 }}>
-                    ⚠️ Paying less than the full amount usually means interest (around 3–3.75% a month) on the whole balance, and new spends lose their interest-free period.
+                    Paying less than the full amount usually means interest (around 3–3.75% a month) on the whole balance, and new spends lose their interest-free period.
                   </p>
                 )}
                 {days < 0 && <p style={{ margin:"6px 0 0",fontSize:11,color:"#ef4444",fontWeight:600 }}>Overdue — a late fee may already apply.</p>}
@@ -3579,7 +3362,7 @@ function SavingsGoals({ goals, dark, cardBg, border, textMute, textMain, subbg, 
 
       {goals.length===0 && !showGoalForm && (
         <div style={{ background:cardBg,border:isRetro?cardBorder:`1px dashed ${border}`,borderRadius:R_card,padding:"20px 16px",textAlign:"center",boxShadow:cardShadow }}>
-          <p style={{ margin:0,fontSize:22 }}>🎯</p>
+          <IconTile d={ICON_PATHS.target} size={40}/>
           <p style={{ margin:"6px 0 2px",fontSize:13,fontWeight:600,color:textMain }}>No goals yet</p>
           <p style={{ margin:0,fontSize:12,color:textMute }}>Planning a trip? Set a target and put money aside for it.</p>
         </div>
@@ -3784,17 +3567,23 @@ export default function App() {
   // forces itself back to light when Dark mode is on.
 
   // ── Simple mode ───────────────────────────────────────────────────────────
-  const [simpleMode, setSimpleMode] = useState(() => storageGet(KEYS.SIMPLE, false));
-  useEffect(() => { storageSet(KEYS.SIMPLE, simpleMode); }, [simpleMode]);
-  useEffect(() => { if (simpleMode) setPotSection("usable"); }, [simpleMode]);
+
   // Simple mode is a single page - make sure we aren't left stranded on a tab
   // that is no longer reachable when it gets switched on.
-  useEffect(() => { if (simpleMode) { setTab("home"); setDrillCat(null); } }, [simpleMode]);
 
   // ── Privacy mode (hide balance/net worth/cash figures) ─────────────────────
-  const [hideAmounts, setHideAmounts] = useState(() => storageGet(KEYS.PRIVACY, false));
+  // "Hide amounts when the app opens" (on by default): amounts start hidden on
+  // every launch; the eye button or holding a card shows them.
+  const [hideOnOpen, setHideOnOpen] = useState(() => storageGet(KEYS.HIDE_ON_OPEN, true) !== false);
+  useEffect(() => { storageSet(KEYS.HIDE_ON_OPEN, hideOnOpen); }, [hideOnOpen]);
+  const [hideAmounts, setHideAmounts] = useState(() => storageGet(KEYS.HIDE_ON_OPEN, true) !== false ? true : storageGet(KEYS.PRIVACY, false));
+  const [peeking, setPeeking] = useState(false);
+  const peekTimer = useRef(null);
+  function peek() { setPeeking(true); clearTimeout(peekTimer.current); peekTimer.current = setTimeout(() => setPeeking(false), 10000); }
+  useEffect(() => () => clearTimeout(peekTimer.current), []);
   useEffect(() => { storageSet(KEYS.PRIVACY, hideAmounts); }, [hideAmounts]);
-  const mny = hideAmounts ? "mny-mask" : undefined;
+  const amountsHidden = hideAmounts && !peeking;
+  const mny = amountsHidden ? "mny-mask" : undefined;
 
   // ── Core data ─────────────────────────────────────────────────────────────
   const [expenses, setExpenses] = useState(() => sanitizeExpenses(storageGet(KEYS.EXPENSES, [])));
@@ -3863,7 +3652,7 @@ export default function App() {
   // Auto-fetches the official rate for the trip currency ON THE DATE the
   // expense is being entered for (not always "today"), so backdated trip
   // expenses get the rate that actually applied that day. Result is written
-  // into travelMode.rate, which is what saveExpense()/quickAddExpense()
+  // into travelMode.rate, which is what saveExpense()
   // already read - so the rest of the FX pipeline needed no changes.
   const [fxStatus, setFxStatus] = useState({ state:"idle", currency:null, date:null, error:null });
   const fxCacheRef = useRef({}); // "CUR_YYYY-MM-DD" -> rate, avoids refetching on every keystroke elsewhere
@@ -3935,9 +3724,13 @@ export default function App() {
   const [bankEditId, setBankEditId] = useState(null);
   const [budgetInput, setBudgetInput] = useState("");
   const [editingBudget, setEditingBudget] = useState(false);
-  const [addingCat, setAddingCat] = useState(false);
   const [catDeleteConfirm, setCatDeleteConfirm] = useState(null);
-  const newCatInputRef = useRef(null);
+  const [showCatManager, setShowCatManager] = useState(false);
+  const [catFilter, setCatFilter] = useState("all");
+  const [catSearch, setCatSearch] = useState("");
+  const [editCat, setEditCat] = useState(null);      // the category being edited in the sheet
+  const [catPickerOpen, setCatPickerOpen] = useState(false);
+  const [catPickerQuery, setCatPickerQuery] = useState("");
 
   // ── Split with Friends (kept separate from Expenses) ────────────────────
   const [friends, setFriends] = useState(() => asArray(storageGet(KEYS.FRIENDS, [])).filter(f => f && typeof f.name === "string"));
@@ -4092,8 +3885,8 @@ export default function App() {
     const before = expenses.filter(e => e.category === catName && isInCurrentMonth(e.date)).reduce((s, e) => s + e.amount, 0);
     const after = before + (Number(addAmt) || 0);
     const pct = Math.round((after / lim) * 100);
-    if (after >= lim) return `🚨 ${catName} over budget (${pct}%) · `;
-    if (before < lim * 0.8 && after >= lim * 0.8) return `⚠️ ${catName} at ${pct}% of budget · `;
+    if (after >= lim) return `${catName} over budget (${pct}%) · `;
+    if (before < lim * 0.8 && after >= lim * 0.8) return `${catName} at ${pct}% of budget · `;
     return "";
   }
 
@@ -4247,6 +4040,17 @@ export default function App() {
 
   // ── Category helpers ──────────────────────────────────────────────────────
   const { getCatStyle, getCatAccent } = useCategoryHelpers(categories, dark, isRetro);
+  const catColorFor = idx => isRetro ? RETRO_CAT_PALETTE[idx % RETRO_CAT_PALETTE.length].text : (dark ? CAT_PALETTE[idx % CAT_PALETTE.length].darkText : CAT_PALETTE[idx % CAT_PALETTE.length].text);
+  function CatTile({ name, size = 28, color, icon }) {
+    const cat = categories.find(c => c.name === name) || { name: name || "Others" };
+    const c = color || getCatAccent(cat.name);
+    const d = icon !== undefined ? (CAT_GLYPHS[icon] || catGlyph({ name: cat.name })) : catGlyph(cat);
+    return (
+      <span aria-hidden="true" style={{ width:size,height:size,borderRadius:isRetro?0:Math.round(size * 0.3),background:`${c}22`,border:`1px solid ${c}44`,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,boxSizing:"border-box" }}>
+        <Glyph d={d} color={c} size={Math.round(size * 0.5)}/>
+      </span>
+    );
+  }
 
   // ── Streak helpers ────────────────────────────────────────────────────────
   const todayLogged = streak.loggedDates.includes(today);
@@ -4255,7 +4059,7 @@ export default function App() {
   }
   function logNoSpend() {
     if (todayLogged) { showToast("Already logged!"); return; }
-    logDay(today); showToast("No-spend day logged! 🚀");
+    logDay(today); showToast("No-spend day logged! ");
   }
 
   // ── Streak freeze system ───────────────────────────────────────────────────
@@ -4278,13 +4082,13 @@ export default function App() {
   const freezeHint = canFreeze ? `Missed ${formatDate(yesterdayStr)}? Use a freeze to keep your streak going.` : "";
 
   function activateFreeze() {
-    if (freezeData.available <= 0) { showToast("No freeze tokens - you earn one every 7 days 🛡️"); return; }
+    if (freezeData.available <= 0) { showToast("No freeze tokens - you earn one every 7 days "); return; }
     if (!freezeTarget) { showToast("Freezes cover a missed yesterday - nothing to protect right now."); return; }
     const { currentMonth } = freezeData;
     const usedThisMonth = shieldState.lastResetMonth === currentMonth ? (shieldState.usedThisMonth || 0) : 0;
     setShieldState({ usedThisMonth: usedThisMonth + 1, lastResetMonth: currentMonth, usedDates: [...(shieldState.usedDates || []), freezeTarget].slice(-60) });
     setStreak(prev => updateStreak(prev, freezeTarget));
-    showToast(`🛡️ Freeze used on ${formatDate(freezeTarget)} - streak kept. ${freezeData.available - 1} left this month.`);
+    showToast(`Freeze used on ${formatDate(freezeTarget)} - streak kept. ${freezeData.available - 1} left this month.`);
   }
 
   // ── Period selector state (Expenses tab) ─────────────────────────────────
@@ -4392,6 +4196,7 @@ export default function App() {
 
   // FIX: monthly total now uses only current-month expenses, excluding gift/transfer categories
   const excludedCats = useMemo(() => categories.filter(c => c.excludeFromBudget).map(c => c.name), [categories]);
+  const spentToday = useMemo(() => expenses.filter(e => e.date === today && !excludedCats.includes(e.category)).reduce((s, e) => s + (Number(e.amount) || 0), 0), [expenses, today, excludedCats]);
   // `today` looks unused to eslint, but computeMonthlyTotal calls
   // isInCurrentMonth() -> nowIST() internally, so `today` is what re-runs this
   // at the midnight rollover. Same applies to the memos below.
@@ -4451,12 +4256,11 @@ export default function App() {
   const allocatedToGoals = useMemo(() => totalAllocated(goals), [goals]);
   const unallocatedSavings = Math.max(0, (Number(pot.savings)||0) - allocatedToGoals);
 
-  const goldValue = useMemo(() => (Number(pot.goldGrams)||0)*(Number(pot.goldRate)||0), [pot.goldGrams, pot.goldRate]);
   const totalBankBalance = banks.reduce((s,b) => s+(Number(b.balance)||0), 0);
   const usableTotal = (Number(pot.usableCash)||0) + totalBankBalance;
   // Card dues are money already spent but not yet paid - a liability.
   const cardDues = cards.reduce((s,c) => s + (Number(c.outstanding)||0), 0);
-  const netWorthTotal = usableTotal + (Number(pot.savings)||0) + (Number(pot.investments)||0) + goldValue - cardDues;
+  const netWorthTotal = usableTotal + (Number(pot.savings)||0) + (Number(pot.investments)||0) - cardDues;
   const [nwHistory, setNwHistory] = useState(() => asObject(storageGet(KEYS.NW_HISTORY, {})));
   useEffect(() => { storageSetDebounced(KEYS.NW_HISTORY, nwHistory); }, [nwHistory]);
   useEffect(() => {
@@ -4556,6 +4360,12 @@ export default function App() {
 
   function dismissReminder(id) { setDismissedMap(p => ({ ...p, [id]: today })); }
 
+  // ── Alerts: things to act on, and heads-ups ───────────────────────────────
+  const ALERT_DEFAULTS = { bills:true, cards:true, limits:true, pace:true, salary:true, backup:true };
+  const [alertPrefs, setAlertPrefs] = useState(() => ({ ...ALERT_DEFAULTS, ...asObject(storageGet(KEYS.ALERT_PREFS, {})) }));
+  useEffect(() => { storageSet(KEYS.ALERT_PREFS, alertPrefs); }, [alertPrefs]);
+  const [notifView, setNotifView] = useState("list");
+
   // ── Notifications - fire once per day on due day ──────────────────────────
   const recurringRef = useRef(recurring);
   const dismissedMapRef = useRef(dismissedMap);
@@ -4591,10 +4401,12 @@ export default function App() {
       const days = r.nextDue !== undefined ? daysFromToday(r.nextDue) : r.daysUntil;
       if (days === undefined || days > 3 || days < 0) return;
       if (dismissedMapRef.current && dismissedMapRef.current[r.id] === today2) return;
-      const dueLabel = days === 0 ? "due today" : days === 1 ? "due tomorrow" : `due in ${days} days`;
-      const body = `₹${(r.amount||0).toLocaleString("en-IN")} ${dueLabel}`;
+      const dueLabel = days === 0 ? "is due today" : days === 1 ? "is due tomorrow" : `is due in ${days} days`;
+      // Lock screens are public: no amounts and no account names, just the kind.
+      const what = r.isCard ? "A card bill" : r.isEmi ? "An EMI" : "A bill";
+      const body = `${what} ${dueLabel}. Open mySpendr to pay or mark it paid.`;
       try {
-        new Notification(`mySpendr: ${r.name}`, {
+        new Notification("mySpendr", {
           body, icon: "/favicon.ico",
           tag: `myspendr-reminder-${r.id}-${today2}`,
         });
@@ -4745,8 +4557,8 @@ export default function App() {
         ? `Added · ${getCurrency(travelMode.currency).symbol}${num.toLocaleString("en-IN")} ≈ ₹${inrNum.toLocaleString("en-IN")}`
         : inrNum > currentBal
           ? (card
-              ? `Added · ⚠️ over ${srcName}'s limit (₹${currentBal.toLocaleString("en-IN")} was available)`
-              : `Added · ⚠️ only ₹${currentBal.toLocaleString("en-IN")} was in ${srcName}`)
+              ? `Added · over ${srcName}'s limit (₹${currentBal.toLocaleString("en-IN")} was available)`
+              : `Added · only ₹${currentBal.toLocaleString("en-IN")} was in ${srcName}`)
           : card ? `Added · charged to ${srcName}` : `Added · deducted from ${srcName}`));
       logDay(date);
     }
@@ -4775,23 +4587,6 @@ export default function App() {
     setPendingDelete(null);
     showToast(items.length === 1 ? "Restored." : `Restored ${items.length} expenses.`);
   }
-
-  // FIX: both of these skipped isValidAmount, so a mis-parsed voice/OCR figure
-  // above MAX_AMOUNT went straight in. They also hardcoded the default bank
-  // and ignored the pay source the user had selected.
-  function quickAddExpense({ amount, category, note }, label) {
-    if (!isValidAmount(amount)) { showToast("Couldn't read a valid amount."); return; }
-    const cat = categories.find(c => c.name===category)?.name || categories[0]?.name || "Others";
-    const num = Number(amount);
-    const isFx = travelMode.active;
-    const inrNum = isFx ? Math.round(num * travelMode.rate) : num;
-    const src = paySource || (banks.find(b=>b.isDefault) || banks[0] ? `bank:${(banks.find(b=>b.isDefault)||banks[0]).id}` : "cash");
-    setExpenses(p => [...p, { id:uid(), amount:inrNum, category:cat, note:note||"", date:today, paySource:src, trip: isFx ? (travelMode.tripName.trim()||"Trip") : null, fxCurrency: isFx?travelMode.currency:null, fxAmount: isFx?num:null, fxRate: isFx?travelMode.rate:null }]);
-    chargeSource(src, inrNum);
-    logDay(today); showToast(`${catBudgetNote(cat, inrNum, today)}${label} expense added!`); setTab("expenses");
-  }
-  function handleVoiceAdd(payload)   { quickAddExpense(payload, "Voice"); }
-  function handleReceiptAdd(payload) { quickAddExpense(payload, "Receipt"); }
 
   // ── Recurring CRUD ────────────────────────────────────────────────────────
   function resetRForm() { setRName(""); setRAmount(""); setRCat(categories[0]?.name||""); setRFreq("Monthly"); setRDueDate(today); setREditId(null); setShowRForm(false); }
@@ -4877,7 +4672,7 @@ export default function App() {
     if (item.isCard) {
       // Card bills can be paid in part or in full, so instead of guessing an
       // amount, open the card's pay panel.
-      if (simpleMode || travelMode.active) { showToast("Switch off Simple/Travel mode, then pay from Bills → Cards."); return; }
+      if (travelMode.active) { showToast("Switch off Travel mode, then pay from Bills → Cards."); return; }
       setFocusCardId(item.cardId); setBillsSubTab("cards"); setTab("bills");
       return;
     }
@@ -4928,7 +4723,7 @@ export default function App() {
     setDismissedMap(prev => { const n = { ...prev }; delete n[`cc-${cardId}`]; return n; });
     logActivity({ kind:"card", from: realSrc, to: `card:${cardId}`, amount: amt, note: amt >= out ? "Paid in full" : "Part payment" });
     showToast(amt >= out
-      ? `💳 ${card.name} paid in full!`
+      ? `${card.name} paid in full!`
       : `₹${amt.toLocaleString("en-IN")} paid to ${card.name} · ₹${(out - amt).toLocaleString("en-IN")} left`);
     return true;
   }
@@ -4952,32 +4747,25 @@ export default function App() {
   // effectively came out reversed. Reading the value from the DOM on submit
   // avoids re-rendering on every keystroke entirely, so the browser handles the
   // cursor natively and typing behaves normally.
-  function addCategory() {
-    const name = (newCatInputRef.current?.value || "").trim().replace(/\s+/g, " ");
-    if (!name) { showToast("Type a category name first."); newCatInputRef.current?.focus(); return; }
-    if (name.length > 30) { showToast("Keep it under 30 characters."); return; }
-    // Case-insensitive: phone keyboards auto-capitalise, so "fuel" and "Fuel"
-    // used to become two separate categories.
+  // Adds a category (or finds an existing one, ignoring case) and returns its name.
+  function createCategory(raw, extra = {}) {
+    const name = String(raw || "").trim().replace(/\s+/g, " ");
+    if (!name) { showToast("Type a category name first."); return null; }
+    if (name.length > 30) { showToast("Keep it under 30 characters."); return null; }
     const existing = categories.find(c => c.name.toLowerCase() === name.toLowerCase());
-    if (existing) {
-      setSelCat(existing.name);
-      if (newCatInputRef.current) newCatInputRef.current.value = "";
-      setAddingCat(false);
-      showToast(`"${existing.name}" already exists — selected it`);
-      return;
-    }
+    if (existing) return existing.name;
     setCategories(p => {
-      // Give it a colour no other category is using, when one is free.
       const used = new Set(p.map(c => c.colorIdx % CAT_PALETTE.length));
-      const free = CAT_PALETTE.findIndex((_, i) => !used.has(i));
-      return sortCategories([...p, { name, colorIdx: free >= 0 ? free : p.length % CAT_PALETTE.length, excludeFromBudget:false, limit:0 }]);
+      const free = CAT_PALETTE.findIndex((_, k) => !used.has(k));
+      return sortCategories([...p, { name, colorIdx: free >= 0 ? free : p.length % CAT_PALETTE.length, excludeFromBudget:false, limit:0, icon:"", ...extra }]);
     });
-    // Select it straight away - before, the form stayed on the old category,
-    // so the next expense was quietly saved under the wrong one.
-    setSelCat(name);
-    if (newCatInputRef.current) newCatInputRef.current.value = "";
-    setAddingCat(false);
-    showToast(`"${name}" added and selected`);
+    return name;
+  }
+  function pickNewCategory(raw) {
+    const name = createCategory(raw);
+    if (!name) return;
+    setSelCat(name); setCatPickerOpen(false); setCatPickerQuery("");
+    showToast(categories.some(c => c.name === name) ? `"${name}" selected` : `"${name}" added and selected`);
   }
 
   function setCatLimit(catName, raw) {
@@ -4989,14 +4777,12 @@ export default function App() {
   }
 
   // Renames everywhere the name is used: past expenses, bills, open forms.
-  function renameCategory(oldName) {
-    if (oldName === "Others") { showToast("The Others category can't be renamed."); return; }
-    const raw = window.prompt(`Rename "${oldName}" to:`, oldName);
-    if (raw === null) return;
-    const name = raw.trim();
-    if (!name || name === oldName) return;
-    if (name.length > 30) { showToast("Keep it under 30 characters."); return; }
-    if (categories.some(c => c.name !== oldName && c.name.toLowerCase() === name.toLowerCase())) { showToast("A category with that name already exists."); return; }
+  function renameCategory(oldName, newName) {
+    if (oldName === "Others") { showToast("The Others category can't be renamed."); return false; }
+    const name = String(newName || "").trim().replace(/\s+/g, " ");
+    if (!name || name === oldName) return true;
+    if (name.length > 30) { showToast("Keep it under 30 characters."); return false; }
+    if (categories.some(c => c.name !== oldName && c.name.toLowerCase() === name.toLowerCase())) { showToast("A category with that name already exists."); return false; }
     const count = expenses.filter(e => e.category === oldName).length;
     setCategories(p => sortCategories(p.map(c => c.name === oldName ? { ...c, name } : c)));
     setExpenses(p => p.map(e => e.category === oldName ? { ...e, category: name } : e));
@@ -5006,6 +4792,26 @@ export default function App() {
     if (filterCat === oldName) setFilterCat(name);
     if (drillCat === oldName) setDrillCat(name);
     showToast(`Renamed to "${name}" · ${count} expense${count === 1 ? "" : "s"} updated`);
+    return true;
+  }
+  // Save from the category sheet: name, limit, icon, colour, budget switch.
+  function saveCatEdit() {
+    const ec = editCat; if (!ec) return;
+    const limitNum = String(ec.limit).trim() === "" ? 0 : Number(String(ec.limit).replace(/[,₹\s]/g, ""));
+    if (!Number.isFinite(limitNum) || limitNum < 0 || limitNum > MAX_AMOUNT) { showToast("Enter a valid monthly limit."); return; }
+    const fields = { limit: limitNum, colorIdx: ec.colorIdx, icon: ec.icon, excludeFromBudget: ec.excludeFromBudget };
+    if (ec.isNew) {
+      const name = String(ec.name || "").trim();
+      if (categories.some(c => c.name.toLowerCase() === name.toLowerCase())) { showToast("A category with that name already exists."); return; }
+      if (!createCategory(name, fields)) return;
+      showToast(`"${name}" added`);
+    } else {
+      let name = ec.orig;
+      if (ec.name.trim() !== ec.orig) { if (!renameCategory(ec.orig, ec.name)) return; name = ec.name.trim().replace(/\s+/g, " "); }
+      setCategories(p => p.map(c => (c.name === ec.orig || c.name === name) ? { ...c, ...fields } : c));
+      if (ec.name.trim() === ec.orig) showToast(`${name} saved`);
+    }
+    setEditCat(null); setCatDeleteConfirm(null);
   }
 
   function toggleCatBudgetExclusion(catName) {
@@ -5392,7 +5198,7 @@ export default function App() {
     const hit = (Number(g.saved)||0) + amt >= (Number(g.target)||0);
     const trimmed = amt < wanted;
     showToast(hit
-      ? `🎯 ${g.name} fully funded!`
+      ? `${g.name} fully funded!`
       : `₹${amt.toLocaleString("en-IN")} set aside${trimmed ? ` (capped by ${srcName})` : ""}`);
     setGoalFundAmt("");
   }
@@ -5516,12 +5322,73 @@ export default function App() {
   // amount duplicate. "Add anyway" calls saveExpense(true) to bypass the check.
   const dupWarningBanner = dupWarning && (
     <div style={{ display:"flex",alignItems:"center",gap:8,padding:"8px 10px",borderRadius:10,background:dark?"rgba(245,158,11,0.12)":"#fffbeb",border:`1px solid ${dark?"rgba(245,158,11,0.3)":"#fde68a"}`,marginBottom:10 }}>
-      <span style={{ fontSize:16,flexShrink:0 }}>⚠️</span>
+      <span style={{ flexShrink:0,display:"flex" }}><Glyph d={ICON_PATHS.alert} size={17}/></span>
       <span style={{ flex:1,fontSize:12,color:dark?"#fbbf24":"#92400e" }}>Already logged {travelMode.active ? getCurrency(travelMode.currency).symbol : "₹"}{Number(amount).toLocaleString("en-IN")} for {selCat} on this date. Add anyway?</span>
       <button onClick={() => { haptic(8); saveExpense(true); }} style={{ ...btnSecondary,padding:"4px 8px",fontSize:11,flexShrink:0 }}>Add anyway</button>
       <button onClick={() => setDupWarning(false)} style={{ background:"none",border:"none",cursor:"pointer",color:textMute,padding:0,width:32,height:32,minWidth:32,minHeight:32,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}><XIcon/></button>
     </div>
   );
+
+  const alerts = useMemo(() => {
+    const act = [], heads = [];
+    const mk = today.slice(0, 7);
+    const dom = Number(today.slice(8, 10));
+    reminders.forEach(r => {
+      if (r.isCard ? !alertPrefs.cards : !alertPrefs.bills) return;
+      const when = r.daysUntil < 0 ? `${Math.abs(r.daysUntil)} day${r.daysUntil === -1 ? "" : "s"} overdue` : r.daysUntil === 0 ? "due today" : r.daysUntil === 1 ? "due tomorrow" : `due in ${r.daysUntil} days`;
+      act.push({ key:r.id, type:r.isCard ? "card" : r.isEmi ? "emi" : "bill", item:r, urgent:r.daysUntil <= 0,
+        title:`${r.name} ${when}`,
+        sub: r.isCard ? `₹${r.amount.toLocaleString("en-IN")} outstanding · minimum ₹${(r.minDue || 0).toLocaleString("en-IN")} · ${r.dueDateStr}` : `₹${r.amount.toLocaleString("en-IN")} · ${r.dueDateStr}` });
+    });
+    if (alertPrefs.salary && dom >= 3) {
+      (pot.incomes || []).filter(i => i.active !== false && i.frequency === "Monthly" && Number(i.amount) > 0 && !(Number(i.autoDay) > 0)
+        && !(i.creditedMonths || []).includes(mk) && dismissedMap[`inc-${i.id}`] !== today)
+        .forEach(i => act.push({ key:`inc-${i.id}`, type:"salary", inc:i, title:`${i.label || "Income"} not marked for ${MONTH_LABELS[Number(mk.slice(5)) - 1]}`,
+          sub:`₹${Number(i.amount).toLocaleString("en-IN")} · tap Mark received when it lands` }));
+    }
+    if (alertPrefs.limits) {
+      catLimitRows.filter(r => r.pct >= 80 && dismissedMap[`lim-${r.name}`] !== today).forEach(r => heads.push({ key:`lim-${r.name}`, type:"limit", cat:r.name,
+        title: r.pct >= 100 ? `${r.name} is over its limit` : `${r.name} is at ${r.pct}% of its limit`,
+        sub:`₹${r.spent.toLocaleString("en-IN")} of ₹${r.limit.toLocaleString("en-IN")} this month` }));
+    }
+    if (alertPrefs.pace && budget > 0 && spent > 0 && daysElapsed >= 5 && dismissedMap["pace"] !== today) {
+      const dim = new Date(Number(mk.slice(0, 4)), Number(mk.slice(5)), 0).getDate();
+      const pace = Math.round(spent / daysElapsed * dim);
+      if (pace > budget) heads.push({ key:"pace", type:"pace", title:"Spending faster than your budget",
+        sub:`₹${spent.toLocaleString("en-IN")} so far · on pace for ₹${pace.toLocaleString("en-IN")}, budget ₹${budget.toLocaleString("en-IN")}` });
+    }
+    const lastB = Number(backupMeta.lastBackup) || 0;
+    if (alertPrefs.backup && expenses.length >= 10 && (!lastB || Date.now() - lastB > 14 * 86400000) && dismissedMap["backup"] !== today) {
+      heads.push({ key:"backup", type:"backup", title: lastB ? `Last backup was ${Math.floor((Date.now() - lastB) / 86400000)} days ago` : "You haven't backed up yet",
+        sub:"Everything lives on this phone. Keep a copy in case it's lost." });
+    }
+    return { act, heads };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reminders, alertPrefs, pot.incomes, dismissedMap, today, catLimitRows, budget, spent, daysElapsed, backupMeta, expenses.length]);
+
+  const recentCats = useMemo(() => {
+    const out = [];
+    for (let k = expenses.length - 1; k >= 0 && out.length < 3; k--) { const c = expenses[k].category; if (!out.includes(c) && categories.some(x => x.name === c)) out.push(c); }
+    return out;
+  }, [expenses, categories]);
+  const repeatables = useMemo(() => {
+    const seen = new Set(), out = [];
+    const sorted = expenses.map((e, k) => ({ e, k })).sort((a, b) => b.e.date.localeCompare(a.e.date) || b.k - a.k);
+    for (const { e } of sorted) {
+      if (out.length >= 6) break;
+      if (e.trip || e.fxCurrency) continue;
+      const key = `${(e.note || "").toLowerCase()}|${e.category}|${e.amount}`;
+      if (seen.has(key)) continue;
+      seen.add(key); out.push(e);
+    }
+    return out;
+  }, [expenses]);
+  const catSpendThisMonth = useMemo(() => {
+    const m = {};
+    expenses.forEach(e => { if (isInCurrentMonth(e.date)) m[e.category] = (m[e.category] || 0) + (Number(e.amount) || 0); });
+    return m;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expenses, today]);
 
   const needsOnboarding = !onboardDone && expenses.length === 0 && totalBankBalance === 0 && !(pot.incomes || []).some(i => Number(i.amount) > 0);
   const backupDue = expenses.length >= 10 && Date.now() > (Number(backupMeta.snoozeUntil) || 0) &&
@@ -5541,12 +5408,14 @@ export default function App() {
   }, [expenses, excludedCats, today]);
   const prevMonthKey = (() => { const d = new Date(today + "T00:00:00"); return ym(new Date(d.getFullYear(), d.getMonth() - 1, 1)); })();
   const stackItems = [
-    { key:"nw", kind:"networth", tier, amount:netWorthTotal, usable:usableTotal, name:userName || "",
-      change: nwHistory[prevMonthKey] != null ? Math.round(netWorthTotal - nwHistory[prevMonthKey]) : null, aria:"Net worth. Open details." },
+    { key:"use", kind:"usable", tier, amount:usableTotal, today:spentToday,
+      sources:[...banks.map(b => b.name), "Cash"].join(" · "), aria:"Usable money. Hold to reveal, tap to open accounts." },
     ...banks.map((b, i) => ({ key:`b-${b.id}`, kind:"bank", finish:i, id:b.id, title:b.name, amount:Number(b.balance) || 0, isDefault:!!b.isDefault, aria:`${b.name}, bank account. Open accounts.` })),
     ...cards.map(c => ({ key:`c-${c.id}`, kind:"credit", id:c.id, title:c.name, amount:Number(c.outstanding) || 0, limit:Number(c.limit) || 0, due:getCardNextDueDate(c, today), aria:`${c.name}, credit card. Open card.` })),
     { key:"cash", kind:"cash", amount:Number(pot.usableCash) || 0, lastAtm: activity.find(a => a.kind === "transfer" && a.to === "cash") || null, aria:"Cash in hand. Open accounts." },
     { key:"sav", kind:"savings", amount:(Number(pot.savings) || 0) + (Number(pot.investments) || 0), goals: goals.slice(0, 2), aria:"Savings and investments. Open goals." },
+    { key:"nw", kind:"networth", tier, amount:netWorthTotal, usable:usableTotal, name:userName || "",
+      change: nwHistory[prevMonthKey] != null ? Math.round(netWorthTotal - nwHistory[prevMonthKey]) : null, aria:"Net worth. Hold to reveal, tap for details." },
     { key:"add", kind:"add", aria:"Add a bank account or credit card" },
   ];
   function openStackItem(it) {
@@ -5575,7 +5444,7 @@ export default function App() {
         <h2 style={{ margin:"0 0 12px",fontSize:14,fontWeight:600,color:textMain }}>{title}</h2>
         {splitDraft && (
           <div style={{ display:"flex",alignItems:"center",gap:8,padding:"8px 10px",borderRadius:isRetro?0:10,background:subbg,border:cardBorder,marginBottom:10,fontSize:12,color:textMain }}>
-            <span style={{ flex:1 }}>🤝 Logging your share of <strong>{splitDraft.title}</strong></span>
+            <span style={{ flex:1 }}>Logging your share of <strong>{splitDraft.title}</strong></span>
             <button onClick={resetExpenseForm} title="Cancel" aria-label="Cancel" style={{ ...btnDanger,width:28,height:28,minWidth:28,minHeight:28 }}><XIcon/></button>
           </div>
         )}
@@ -5591,11 +5460,55 @@ export default function App() {
             )}
           </div>
           <div>
-            <label style={label}>Category</label>
-            <select value={selCat} onChange={e => setSelCat(e.target.value)} style={inputStyle}>
-              {categories.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
-            </select>
+            <label style={label} id="cat-pick-label">Category</label>
+            <button type="button" aria-haspopup="listbox" aria-expanded={catPickerOpen} aria-labelledby="cat-pick-label"
+              onClick={() => { haptic(5); setCatPickerOpen(o => !o); setCatPickerQuery(""); }}
+              style={{ ...inputStyle,display:"flex",alignItems:"center",gap:8,cursor:"pointer",textAlign:"left",border:catPickerOpen?`1.5px solid ${navAccent}`:inputStyle.border }}>
+              <CatTile name={selCat}/>
+              <span style={{ flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",color:textMain }}>{selCat || "Choose"}</span>
+              <span style={{ display:"flex",transform:catPickerOpen?"rotate(180deg)":"none",color:textMute }}><Glyph d={ICON_PATHS.down} size={16}/></span>
+            </button>
           </div>
+          {catPickerOpen && (() => {
+            const q = catPickerQuery.trim().toLowerCase();
+            const list = categories.filter(c => !q || c.name.toLowerCase().includes(q));
+            const exact = categories.some(c => c.name.toLowerCase() === q);
+            return (
+              <div role="listbox" aria-label="Categories" style={{ gridColumn:"1 / -1",background:cardBg,border:`1px solid ${border}`,borderRadius:isRetro?0:16,padding:8,boxShadow:isRetro?rShadow(3):"0 14px 32px rgba(0,0,0,0.35)" }}>
+                <label style={{ display:"flex",alignItems:"center",gap:8,padding:"0 10px",height:42,borderRadius:isRetro?0:12,background:subbg,border:`1px solid ${border}`,marginBottom:6 }}>
+                  <Glyph d={ICON_PATHS.search} color={textMute} size={15}/>
+                  <input value={catPickerQuery} onChange={e => setCatPickerQuery(e.target.value)} placeholder="Search or type a new one" aria-label="Search categories" autoFocus
+                    onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); if (list[0] && (exact || list.length === 1)) { setSelCat(list[0].name); setCatPickerOpen(false); } else if (q) pickNewCategory(catPickerQuery); } if (e.key === "Escape") setCatPickerOpen(false); }}
+                    style={{ flex:1,minWidth:0,background:"none",border:"none",outline:"none",color:textMain,fontSize:16,fontFamily:"inherit" }}/>
+                </label>
+                {!q && recentCats.length > 0 && (
+                  <div style={{ display:"flex",gap:6,flexWrap:"wrap",padding:"2px 4px 8px" }}>
+                    {recentCats.map(n => (
+                      <button key={n} type="button" onClick={() => { haptic(5); setSelCat(n); setCatPickerOpen(false); }}
+                        style={{ display:"flex",alignItems:"center",gap:6,padding:"5px 10px 5px 5px",borderRadius:99,background:subbg,border:`1px solid ${border}`,color:textMain,fontSize:12,cursor:"pointer",fontFamily:"inherit" }}>
+                        <CatTile name={n} size={22}/>{n}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div style={{ maxHeight:250,overflowY:"auto" }}>
+                  {list.map(c => (
+                    <button key={c.name} type="button" role="option" aria-selected={c.name === selCat} onClick={() => { haptic(5); setSelCat(c.name); setCatPickerOpen(false); }}
+                      style={{ width:"100%",display:"flex",alignItems:"center",gap:10,padding:"8px",borderRadius:isRetro?0:12,background:c.name === selCat ? subbg : "none",border:"none",color:textMain,fontSize:14,cursor:"pointer",textAlign:"left",fontFamily:"inherit" }}>
+                      <CatTile name={c.name} size={30}/><span style={{ flex:1 }}>{c.name}</span>
+                      {c.name === selCat && <Glyph d={ICON_PATHS.check} color={navAccent} size={16} width={2.2}/>}
+                    </button>
+                  ))}
+                </div>
+                {q && !exact && (
+                  <button type="button" onClick={() => pickNewCategory(catPickerQuery)}
+                    style={{ width:"100%",display:"flex",alignItems:"center",gap:10,padding:"10px",marginTop:4,borderRadius:isRetro?0:12,background:"none",border:`1px dashed ${border}`,color:textMain,fontSize:13,fontWeight:600,cursor:"pointer",fontFamily:"inherit" }}>
+                    <Glyph d={ICON_PATHS.plus} color={navAccent} size={16} width={2.2}/>Add "{catPickerQuery.trim()}"
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </div>
         {variant !== "simple" && (
           <div style={{ marginBottom:8 }}>
@@ -5618,22 +5531,6 @@ export default function App() {
             {editingId ? "Update" : "Add expense"}
           </button>
           {editingId && <button onClick={resetExpenseForm} style={btnSecondary}>Cancel</button>}
-          {variant === "full" && (!addingCat
-            ? <button onClick={() => setAddingCat(true)} style={{ ...btnSecondary,padding:"8px 12px",display:"flex",alignItems:"center",gap:4 }}><GridIcon/>+ Cat</button>
-            : /* A real <form>, so the keyboard's Go/Done key submits on every phone
-                 (the old Enter-key handler missed on some Android keyboards).
-                 onMouseDown preventDefault keeps the keyboard open while you tap
-                 Add, so the layout doesn't jump and the tap isn't lost. 16px
-                 text stops iPhones from zooming the page in. */
-              <form onSubmit={e => { e.preventDefault(); addCategory(); }} style={{ display:"flex",gap:4,flex:"1 1 100%",minWidth:0 }}>
-                <input ref={newCatInputRef} defaultValue="" placeholder="New category name" aria-label="New category name"
-                  autoFocus autoComplete="off" autoCorrect="off" autoCapitalize="words" spellCheck={false} enterKeyHint="done" maxLength={30}
-                  style={{ ...inputStyle,flex:1,minWidth:0,fontSize:16 }}/>
-                <button type="submit" onMouseDown={e => e.preventDefault()} style={btnPrimary}>Add</button>
-                <button type="button" aria-label="Cancel" onMouseDown={e => e.preventDefault()}
-                  onClick={() => { if(newCatInputRef.current) newCatInputRef.current.value=""; setAddingCat(false); }} style={btnSecondary}>✕</button>
-              </form>
-          )}
         </div>
       </div>
     );
@@ -5743,48 +5640,31 @@ export default function App() {
           <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16, flexWrap:"wrap", gap:8 }}>
             <div style={{ display:"flex", alignItems:"center", gap:10, minWidth:0, flex:"1 1 160px" }}>
               <button onClick={() => { haptic(8); setShowSettings(true); }} aria-label="Profile and settings" title="Profile and settings"
-                style={{ width:40,height:40,borderRadius:isRetro?0:isLuxe?14:"50%",background:isLuxe?subbg:avatarColor(userName,isRetro),border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:isLuxe?`1px solid ${border}`:"none",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,boxShadow:isRetro?"none":"0 2px 8px rgba(0,0,0,0.15)" }}>
-                {avatarId && avatarId !== "initials"
-                  ? <span style={{ fontSize:22,lineHeight:1 }}>{avatarId}</span>
-                  : <span style={{ fontSize:15,fontWeight:isLuxe?600:800,color:isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):isLuxe?textMain:"#fff",letterSpacing:"-0.5px" }}>{getInitials(userName)}</span>
-                }
+                style={isRetro
+                  ? { width:42,height:42,background:avatarColor(userName,isRetro),border:`2px solid ${retroLine}`,cursor:"pointer",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",padding:0 }
+                  : { width:44,height:44,borderRadius:"50%",padding:2,background:TIERS[tier].card,border:"none",cursor:"pointer",flexShrink:0 }}>
+                {isRetro
+                  ? <span style={{ fontSize:15,fontWeight:800,color:retroLine }}>{getInitials(userName)}</span>
+                  : <span style={{ display:"flex",width:"100%",height:"100%",borderRadius:"50%",background:bg,alignItems:"center",justifyContent:"center",fontSize:15,fontWeight:600,color:textMain,letterSpacing:"-0.02em" }}>{getInitials(userName)}</span>}
               </button>
               <div style={{ minWidth:0, flex:"1 1 auto", display:"flex", flexDirection:homeV2&&tab==="home"?"column-reverse":"column" }}>
                 <h1 className={isRetro?"retro-display":undefined} style={{ margin:0,fontSize:isRetro?"clamp(16px, 5vw, 21px)":"clamp(15px, 4vw, 18px)",fontWeight:700,letterSpacing:"-0.3px",color:textMain,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{tab==="home"?(homeV2?(userName?userName.trim().split(" ")[0]:<>mySpendr<span style={{ color:accent }}>.</span></>):getGreeting(userName)):isLuxe?<>mySpendr<span style={{ color:accent }}>.</span></>:"mySpendr"}</h1>
-                <p style={{ margin:0,fontSize:11,color:travelMode.active?"#f97316":textMute,marginTop:1,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{travelMode.active?`✈️ Travel mode · ${activeTripLabel}`:simpleMode?"Simple mode · tap avatar for settings":tab==="home"?(homeV2?(userName?getDayPart():`${getDayPart()} · tap the avatar to add your name`):(userName?"":"Tap avatar to set your name")):"Track. Save. Streak."}</p>
+                <p style={{ margin:0,fontSize:11,color:travelMode.active?"#f97316":textMute,marginTop:1,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{travelMode.active?`Travel mode · ${activeTripLabel}`:tab==="home"?(homeV2?(userName?getDayPart():`${getDayPart()} · tap the avatar to add your name`):(userName?"":"Tap avatar to set your name")):"Track. Save. Streak."}</p>
               </div>
             </div>
             <div style={{ display:"flex", gap:6, alignItems:"center", flexShrink:0 }}>
-              {/* Order: Notifications → Split → Visibility → Dark mode */}
-              <button onClick={() => { haptic(8); setShowNotifPanel(true); }} title="Notifications" aria-label="Notifications"
-                style={{ ...btnSecondary,padding:"8px 10px",display:"flex",alignItems:"center",position:"relative" }}>
+              <button onClick={() => { haptic(8); if (peeking) { setPeeking(false); setHideAmounts(false); } else setHideAmounts(h => !h); }} title={amountsHidden?"Show amounts":"Hide amounts"} aria-label={amountsHidden?"Show amounts":"Hide amounts"}
+                style={{ ...btnSecondary, padding:"8px 10px", display:"flex", alignItems:"center", color:btnSecondary.color, border:btnSecondary.border, width:44, height:44, justifyContent:"center" }}>
+                {amountsHidden?<EyeOffIcon/>:<EyeIcon/>}
+              </button>
+              <button onClick={() => { haptic(8); setNotifView("list"); setShowNotifPanel(true); }} title="Notifications" aria-label={alerts.act.length ? `Notifications, ${alerts.act.length} need action` : "Notifications"}
+                style={{ ...btnSecondary,padding:"8px 10px",display:"flex",alignItems:"center",justifyContent:"center",position:"relative",width:44,height:44 }}>
                 <BellIcon size={18}/>
-                {reminders.length>0 && <span style={{ position:"absolute",top:5,right:5,width:8,height:8,borderRadius:"50%",background:"#ef4444",border:`2px solid ${cardBg}` }}/>}
-              </button>
-              {!simpleMode && !travelMode.active && (
-              <button onClick={() => { haptic(8); setTab("split"); }} title="Split" aria-label="Split"
-                style={{ ...btnSecondary,padding:"8px 10px",display:"flex",alignItems:"center",position:"relative",color:tab==="split"?accent:btnSecondary.color,border:tab==="split"&&isRetro?`2.5px solid ${accent}`:btnSecondary.border }}>
-                <UsersIcon size={18}/>
-              </button>
-              )}
-              <button onClick={() => { haptic(8); setHideAmounts(h => !h); }} title={hideAmounts?"Show amounts":"Hide amounts"} aria-label={hideAmounts?"Show amounts":"Hide amounts"}
-                style={{ ...btnSecondary, padding:"8px 10px", display:"flex", alignItems:"center", color:hideAmounts?accent:btnSecondary.color, border:hideAmounts&&isRetro?`2.5px solid ${accent}`:btnSecondary.border }}>
-                {hideAmounts?<EyeOffIcon/>:<EyeIcon/>}
-              </button>
-              {/* Dark mode now works together with Retro theme instead of being disabled by it */}
-              <button onClick={() => { haptic(8); setDark(d => !d); }} title={dark?"Switch to light":"Switch to dark"} aria-label={dark?"Switch to light":"Switch to dark"}
-                style={{ ...btnSecondary, padding:"8px 10px", display:"flex", alignItems:"center" }}>
-                {dark?<SunIcon/>:<MoonIcon/>}
+                {alerts.act.length>0 && <span aria-hidden="true" style={{ position:"absolute",top:2,right:2,minWidth:16,height:16,padding:"0 4px",boxSizing:"border-box",borderRadius:8,background:navAccent,color:onAccent(navAccent),fontSize:10,fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center",border:`2px solid ${cardBg}` }}>{alerts.act.length}</span>}
               </button>
             </div>
           </div>
 
-          {/* ════════════════════════════════════════════════════════════════
-              SIMPLE MODE - one page, nothing but log-and-view
-              Budget left → add an expense → today's expenses. No tabs, no nav,
-              no charts, no net worth. Settings stays reachable via the avatar
-              so simple mode can always be switched back off.
-          ════════════════════════════════════════════════════════════════ */}
           {/* ════════════════════════════════════════════════════════════════
               TRAVEL MODE - like Simple Mode, one page, but scoped to only the
               active trip: trip total, an add-expense form (auto-tagged), and
@@ -5796,7 +5676,7 @@ export default function App() {
               {/* Trip total + name + currency */}
               <div style={{ ...cardStyle, border:tintBorder("#f97316"), background:dark?"rgba(249,115,22,0.06)":"#fff7ed" }}>
                 <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10 }}>
-                  <span style={{ fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",color:"#f97316" }}>✈️ Trip total</span>
+                  <span style={{ fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",color:"#f97316" }}>Trip total</span>
                   <button onClick={() => { haptic(8); setTravelMode(tm => ({ ...tm, active:false })); }}
                     style={{ ...btnSecondary,padding:"5px 10px",fontSize:12 }}>Turn off</button>
                 </div>
@@ -5888,7 +5768,7 @@ export default function App() {
                   down. Excludes the trip that's currently active. ── */}
               {tripNames.filter(name => name !== activeTripLabel).length > 0 && (
                 <div style={{ ...cardStyle, marginTop:12 }}>
-                  <h2 style={{ margin:"0 0 10px",fontSize:14,fontWeight:600,color:textMain }}>✈️ Other trips</h2>
+                  <h2 style={{ margin:"0 0 10px",fontSize:14,fontWeight:600,color:textMain }}>Other trips</h2>
                   {tripNames.filter(name => name !== activeTripLabel).map((name,i) => (
                     <button key={name} onClick={() => { haptic(8); setTravelMode(tm => ({ ...tm, tripName:name })); }}
                       style={{ width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderTop:i===0?"none":`1px solid ${border}`,background:"none",border:"none",cursor:"pointer",textAlign:"left" }}>
@@ -5901,98 +5781,12 @@ export default function App() {
             </>
           )}
 
-          {!travelMode.active && simpleMode && (
-            <>
-              {/* Budget left */}
-              <div style={cardStyle}>
-                <div style={{ display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:budget>0?10:0 }}>
-                  <span style={{ fontSize:11,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.08em",color:textMute }}>
-                    {budget>0 ? "Budget left" : "Spent this month"}
-                  </span>
-                  <button onClick={() => { setEditingBudget(e => !e); setBudgetInput(budget||""); }}
-                    style={{ ...btnSecondary,padding:"5px 10px",fontSize:12 }}>
-                    {editingBudget ? "Cancel" : budget>0 ? "Edit" : "Set budget"}
-                  </button>
-                </div>
-
-                {editingBudget ? (
-                  <div style={{ display:"flex",gap:8 }}>
-                    <input type="number" inputMode="decimal" value={budgetInput}
-                      onChange={e => setBudgetInput(e.target.value)}
-                      onKeyDown={e => { if(e.key==="Enter") saveBudget(); }}
-                      placeholder="Monthly budget" autoFocus style={{ ...inputStyle,flex:1 }}/>
-                    <button onClick={saveBudget} style={btnPrimary}>Save</button>
-                  </div>
-                ) : budget>0 ? (
-                  <>
-                    <p className={mny} style={{ margin:0,fontSize:34,fontWeight:800,fontFamily:"'DM Mono',monospace",letterSpacing:"-1px",
-                      color:remaining<0?"#ef4444":"#16a34a" }}>
-                      {remaining<0 ? "-" : ""}₹{Math.abs(remaining).toLocaleString("en-IN")}
-                    </p>
-                    <div style={{ height:10,background:subbg,borderRadius:isRetro?0:99,overflow:"hidden",marginTop:10,
-                      border:isRetro?cardBorder:"none" }}>
-                      <div style={{ width:`${percentUsed}%`,height:"100%",
-                        background:percentUsed>=90?"#ef4444":percentUsed>=75?"#f59e0b":accent,transition:"width 0.3s" }}/>
-                    </div>
-                    <p className={mny} style={{ margin:"8px 0 0",fontSize:12,color:textMute }}>
-                      ₹{monthlyTotal.toLocaleString("en-IN")} of ₹{budget.toLocaleString("en-IN")} spent
-                      {remaining<0 ? " · over budget" : ""}
-                    </p>
-                  </>
-                ) : (
-                  <p className={mny} style={{ margin:0,fontSize:34,fontWeight:800,fontFamily:"'DM Mono',monospace",letterSpacing:"-1px",color:textMain }}>
-                    ₹{monthlyTotal.toLocaleString("en-IN")}
-                  </p>
-                )}
-              </div>
-
-              {renderExpenseForm("simple")}
-
-              {/* Today's expenses */}
-              <div style={cardStyle}>
-                <div style={{ display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:10 }}>
-                  <h2 style={{ margin:0,fontSize:14,fontWeight:600,color:textMain }}>Today</h2>
-                  <span className={mny} style={{ fontSize:15,fontWeight:800,fontFamily:"'DM Mono',monospace",color:textMain }}>
-                    ₹{todaysTotal.toLocaleString("en-IN")}
-                  </span>
-                </div>
-                {todaysExpenses.length===0 ? (
-                  <p style={{ margin:0,fontSize:13,color:textMute,textAlign:"center",padding:"18px 0" }}>
-                    Nothing logged yet today.
-                  </p>
-                ) : (
-                  <div>
-                    {todaysExpenses.map((item, i) => (
-                      <div key={item.id} style={{ display:"flex",alignItems:"center",gap:10,padding:"10px 0",
-                        borderTop:i===0?"none":`1px solid ${border}` }}>
-                        <span style={{ ...getCatStyle(item.category),padding:"3px 9px",borderRadius:isRetro?0:99,fontSize:11,fontWeight:600,whiteSpace:"nowrap" }}>
-                          {item.category}
-                        </span>
-                        <span style={{ fontSize:13,color:textMute,flex:1,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>
-                          {item.note || "-"}
-                        </span>
-                        <span className={mny} style={{ fontSize:14,fontWeight:700,fontFamily:"'DM Mono',monospace",color:textMain }}>
-                          ₹{item.amount.toLocaleString("en-IN")}
-                        </span>
-                        <button onClick={() => editExpense(item)} style={btnDanger} title="Edit" aria-label="Edit"><EditIcon/></button>
-                        <button onClick={() => { haptic(12); deleteExpense(item.id); }} style={btnDanger} title="Delete" aria-label="Delete"><TrashIcon/></button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          {/* ════════════════════════════════════════════════════════════════
-              HOME TAB
-          ════════════════════════════════════════════════════════════════ */}
-          {!travelMode.active && !simpleMode && tab==="home" && (
+          {!travelMode.active && tab==="home" && (
             <>
               {/* First-run setup */}
               {needsOnboarding && (
                 <div style={{ ...cardStyle, border:tintBorder(accent) }}>
-                  <p style={{ margin:"0 0 2px",fontSize:15,fontWeight:800,color:textMain }}>👋 Welcome to mySpendr</p>
+                  <p style={{ margin:"0 0 2px",fontSize:15,fontWeight:800,color:textMain }}>Welcome to mySpendr</p>
                   <p style={{ margin:"0 0 12px",fontSize:12,color:textMute }}>Set up in 30 seconds. Everything stays on this device, and you can change any of it later.</p>
                   <input value={ob.name} onChange={e => setOb(o => ({ ...o, name:e.target.value }))} placeholder="Your name" aria-label="Your name" style={{ ...inputStyle,marginBottom:8 }}/>
                   <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8 }}>
@@ -6012,19 +5806,6 @@ export default function App() {
               )}
 
               {/* Backup reminder */}
-              {!needsOnboarding && backupDue && (
-                <div style={{ ...cardStyle, display:"flex",alignItems:"center",gap:10, border:tintBorder(dark?"#854d0e":"#fde68a"), background:dark?"rgba(234,179,8,0.06)":"#fffbeb" }}>
-                  <span style={{ fontSize:20 }}>💾</span>
-                  <div style={{ flex:1,minWidth:0 }}>
-                    <p style={{ margin:0,fontSize:13,fontWeight:700,color:textMain }}>Back up your data</p>
-                    <p style={{ margin:0,fontSize:11,color:textMute }}>
-                      {backupMeta.lastBackup ? `Last backup ${Math.floor((Date.now() - Number(backupMeta.lastBackup)) / 86400000)} days ago.` : "No backup yet."} Clearing browser data would erase everything.
-                    </p>
-                  </div>
-                  <button onClick={exportData} style={{ ...btnPrimary,padding:"6px 12px",fontSize:12 }}>Back up</button>
-                  <button onClick={() => setBackupMeta(m => ({ ...m, snoozeUntil: Date.now() + 7 * 86400000 }))} title="Remind me in a week" aria-label="Remind me in a week" style={btnDanger}><XIcon/></button>
-                </div>
-              )}
 
               {/* Tier change: congratulations on the way up, a quiet heads-up on the way down */}
               {tierState.event && tierState.event.type === "up" && (() => {
@@ -6069,17 +5850,17 @@ export default function App() {
 
               {/* 1.0 Classic: the same swipeable accounts, without the 2.0 tiles */}
               {!homeV2 && (
-                <AccountStack items={stackItems} mny={mny} onOpen={openStackItem} textMain={textMain} textMute={textMute} border={border} accent={accent}/>
+                <AccountStack items={stackItems} mny={mny} onOpen={openStackItem} textMain={textMain} textMute={textMute} border={border} accent={accent} masked={amountsHidden} onPeek={peek}/>
               )}
 
               {/* 2.0: swipeable accounts + quick totals */}
               {homeV2 && (
                 <>
-                  <AccountStack items={stackItems} mny={mny} onOpen={openStackItem} textMain={textMain} textMute={textMute} border={border} accent={navAccent}
+                  <AccountStack items={stackItems} mny={mny} onOpen={openStackItem} textMain={textMain} textMute={textMute} border={border} accent={navAccent} masked={amountsHidden} onPeek={peek}
                     retroInk={isRetro ? (dark ? RETRO_THEME_DARK.border : RETRO_THEME.border) : undefined} retroShadow={isRetro ? RETRO_RUNTIME.ink : undefined}/>
                   <div style={{ display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:10,marginBottom:12 }}>
-                    {[["Usable", compactINR(usableTotal), textMain, "usable"], ["Saved", compactINR((Number(pot.savings)||0)+(Number(pot.investments)||0)), isRetro?(dark?"#38D6CF":"#137A63"):dark?"#6EE7B7":"#0B7A55", "networth"], ["Card due", compactINR(cardDues), cardDues>0?(dark?"#FF8A7A":"#B4351F"):textMain, "cards"]].map(([label, value, color, go]) => (
-                      <button key={label} onClick={() => { haptic(6); if (go === "cards") { setBillsSubTab("cards"); setTab("bills"); } else { setPotSection(go); setTab("pot"); } }}
+                    {[["Spent today", compactINR(spentToday), textMain, "today"], ["Saved", compactINR((Number(pot.savings)||0)+(Number(pot.investments)||0)), isRetro?(dark?"#38D6CF":"#137A63"):dark?"#6EE7B7":"#0B7A55", "networth"], ["Card due", compactINR(cardDues), cardDues>0?(dark?"#FF8A7A":"#B4351F"):textMain, "cards"]].map(([label, value, color, go]) => (
+                      <button key={label} onClick={() => { haptic(6); if (go === "cards") { setBillsSubTab("cards"); setTab("bills"); } else if (go === "today") { setTab("expenses"); } else { setPotSection(go); setTab("pot"); } }}
                         style={{ background:cardBg,border:isRetro?`2px solid ${retroLine}`:cardBorder,boxShadow:isRetro?rShadow(3):"none",borderRadius:16,padding:12,textAlign:"left",cursor:"pointer",minWidth:0,fontFamily:"inherit" }}>
                         <span style={{ display:"block",fontSize:11,color:textMute }}>{label}</span>
                         <span className={mny} style={{ display:"block",marginTop:4,fontSize:15,fontWeight:600,color,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis" }}>{value}</span>
@@ -6090,7 +5871,7 @@ export default function App() {
               )}
 
               {/* ── STREAK CARD ── */}
-              {!simpleMode && (
+              {(
               <StreakCard
                 streak={displayStreak}
                 canFreeze={canFreeze}
@@ -6138,6 +5919,17 @@ export default function App() {
                     {luxeSpend.map(s => <div key={s.name} style={{ flex:s.v,background:s.other ? textMute : getCatAccent(s.name),borderRight:isRetro?`2px solid ${retroLine}`:undefined }}/>)}
                     {(luxeSpend.length === 0 || (budget > 0 && spent < budget)) && <div style={{ flex:luxeSpend.length === 0 ? 1 : budget - spent,background:subbg }}/>}
                   </div>
+                  {spent > 0 && (() => {
+                    const dim = new Date(nowIST().getFullYear(), nowIST().getMonth() + 1, 0).getDate();
+                    const pace = Math.round(spent / daysElapsed * dim);
+                    const over = budget > 0 && pace > budget;
+                    return (
+                      <p style={{ margin:"10px 0 0",fontSize:12,color:over ? (dark ? "#FBBF24" : "#B45309") : textMute }}>
+                        {budget > 0 && <span style={{ fontWeight:600 }}>{Math.round(spent / budget * 100)}% used · </span>}
+                        <span className={mny}>₹{Math.round(spent / daysElapsed).toLocaleString("en-IN")}/day · on pace for ₹{pace.toLocaleString("en-IN")}</span>
+                      </p>
+                    );
+                  })()}
                   {luxeSpend.length > 0 && (
                     <div style={{ display:"flex",flexWrap:"wrap",gap:"4px 12px",marginTop:10,fontSize:11,color:textMute }}>
                       {luxeSpend.map(s => (
@@ -6169,7 +5961,7 @@ export default function App() {
                   </div>
                   <div style={{ display:"flex",justifyContent:"space-between",fontSize:11,color:textMute,marginTop:5 }}>
                     {/* FIX: label now clearly says "this month" */}
-                    <span>₹{spent.toLocaleString("en-IN")} this month{excludedCats.length>0?" (excl. "+excludedCats.join(", ")+")":""}</span>
+                    <span className={mny}>₹{spent.toLocaleString("en-IN")} this month{excludedCats.length>0?" (excl. "+excludedCats.join(", ")+")":""}</span>
                     <span style={{ color:percentUsed>=100?"#ef4444":textMute,fontWeight:percentUsed>=100?600:400 }}>{percentUsed.toFixed(0)}%</span>
                   </div>
                 </div>
@@ -6204,8 +5996,8 @@ export default function App() {
                 </div>
               )}
 
-              {/* Stats grid */}
-              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:12 }}>
+              {/* Stats grid (1.0 Classic only — the 2.0 spend card covers it) */}
+              {!homeV2 && <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:12 }}>
                 <div style={{ background:cardBg,border:cardBorder,borderRadius:R.card,padding:"14px 16px",boxShadow:cardShadow,minWidth:0,overflow:"hidden" }}>
                   <p style={{ margin:0,fontSize:11,color:textMute,fontWeight:500,marginBottom:4 }}>Spent this month</p>
                   <p className={mny} style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:percentUsed>=90?"#ef4444":textMain,letterSpacing:"-0.5px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>₹{monthlyTotal.toLocaleString("en-IN")}</p>
@@ -6222,7 +6014,7 @@ export default function App() {
                   </p>
                   <p style={{ margin:"3px 0 0",fontSize:11,color:textMute }}>{budget>0?(remaining>=0?"available":"over budget"):"income - expenses"}</p>
                 </div>
-                {!simpleMode && (
+                {(
                 <div onClick={() => { if(topCategory){haptic(8);setDrillCat(topCategory);} }}
                   style={{ background:cardBg,border:tintBorder(topCategory?(dark?tn("#374151"):"#e0e7ff"):border),borderRadius:16,padding:"14px 16px",cursor:topCategory?"pointer":"default",minWidth:0,overflow:"hidden" }}>
                   <p style={{ margin:0,fontSize:11,color:textMute,fontWeight:500,marginBottom:4 }}>Top category</p>
@@ -6236,14 +6028,14 @@ export default function App() {
                   }
                 </div>
                 )}
-                {!simpleMode && (
+                {(
                 <div style={{ background:cardBg,border:cardBorder,borderRadius:R.card,padding:"14px 16px",boxShadow:cardShadow,minWidth:0,overflow:"hidden" }}>
                   <p style={{ margin:0,fontSize:11,color:textMute,fontWeight:500,marginBottom:4 }}>Daily avg</p>
                   <p style={{ margin:0,fontSize:22,fontWeight:800,fontFamily:"'DM Mono',monospace",color:textMain,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>₹{dailyAvg.toLocaleString("en-IN")}</p>
                   <p style={{ margin:"3px 0 0",fontSize:11,color:textMute }}>this month</p>
                 </div>
                 )}
-              </div>
+              </div>}
 
               {/* 2.0: recent spends (1.0 keeps "Today's spends" below) */}
               {homeV2 && (
@@ -6301,8 +6093,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* 6-month trend - moved to the end of the page */}
-              {!simpleMode && expenses.length>0 && <SpendingTrendChart data={trendData} dark={dark} cardBg={cardBg} border={border} textMute={textMute} textMain={textMain} isRetro={isRetro}/>}
 
               <p style={{ textAlign:"center",fontSize:11,color:textMute,marginTop:12,marginBottom:4 }}>mySpendr · your money, your streak</p>
             </>
@@ -6311,13 +6101,13 @@ export default function App() {
           {/* ════════════════════════════════════════════════════════════════
               EXPENSES TAB
           ════════════════════════════════════════════════════════════════ */}
-          {!travelMode.active && !simpleMode && tab==="expenses" && (
+          {!travelMode.active && tab==="expenses" && (
             <>
               {/* Search & filter */}
               <div style={{ ...cardStyle, marginBottom:12, padding:"10px 14px" }}>
                 <div style={{ display:"flex",gap:8,alignItems:"center" }}>
                   <div style={{ position:"relative",flex:1 }}>
-                    <span style={{ position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",fontSize:13,color:textMute,pointerEvents:"none" }}>🔍</span>
+                    <span style={{ position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",fontSize:13,color:textMute,pointerEvents:"none" }}><Glyph d={ICON_PATHS.search} size={15}/></span>
                     <input value={expenseQuery} onChange={e => setExpenseQuery(e.target.value)} placeholder="Search note, category, trip…"
                       style={{ ...inputStyle,paddingLeft:28,fontSize:13 }}/>
                   </div>
@@ -6364,7 +6154,7 @@ export default function App() {
                 <div style={{ display:"flex",gap:8,marginBottom:periodExpenses.length>0?10:0 }}>
                   {/* Month */}
                   <div style={{ flex:"0 0 56%" }}>
-                    <label style={{ display:"block",fontSize:10,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",color:textMute,marginBottom:5 }}>📅 Month</label>
+                    <label style={{ display:"block",fontSize:10,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",color:textMute,marginBottom:5 }}>Month</label>
                     <select
                       value={viewMonth}
                       onChange={e => setViewMonth(e.target.value)}
@@ -6380,7 +6170,7 @@ export default function App() {
                   </div>
                   {/* Day - always show, disable when no data */}
                   <div style={{ flex:1 }}>
-                    <label style={{ display:"block",fontSize:10,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",color:textMute,marginBottom:5 }}>📆 Day</label>
+                    <label style={{ display:"block",fontSize:10,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",color:textMute,marginBottom:5 }}>Day</label>
                     <select
                       value={viewDay}
                       onChange={e => setViewDay(e.target.value)}
@@ -6436,7 +6226,7 @@ export default function App() {
               {/* Expense list - scoped to selected period + search/filter */}
               {searchedExpenses.length===0
                 ? <div style={{ ...cardStyle,textAlign:"center",padding:40 }}>
-                    <p style={{ fontSize:24,margin:"0 0 8px" }}>🧾</p>
+                    <div style={{ margin:"0 0 8px" }}><IconTile d={ICON_PATHS.receipt} size={44}/></div>
                     <p style={{ color:textMain,margin:0,fontSize:14,fontWeight:600 }}>
                       {expenses.length===0 ? "No expenses yet" : expenseFiltersActive ? "No expenses match your search" : "No expenses for this period"}
                     </p>
@@ -6454,9 +6244,9 @@ export default function App() {
           {/* ════════════════════════════════════════════════════════════════
               POT TAB
           ════════════════════════════════════════════════════════════════ */}
-          {!travelMode.active && !simpleMode && tab==="pot" && (
+          {!travelMode.active && tab==="pot" && (
             <>
-              {!simpleMode && (
+              {(
               <div style={{ display:"flex",gap:4,marginBottom:12,background:subbg,borderRadius:12,padding:4,border:cardBorder }}>
                 {[["usable","Usable"],["networth","Net Worth"],["goals","Goals"],["income","Income"]].map(([k,label]) => (
                   <button key={k} onClick={() => setPotSection(k)}
@@ -6626,7 +6416,7 @@ export default function App() {
                       ? <p style={{ margin:0,fontSize:12,color:textMute }}>Nothing yet. Manual balance changes, transfers, refunds and card payments show up here.</p>
                       : activity.slice(0, activityLimit).map((a, i) => (
                           <div key={a.id} style={{ display:"flex",alignItems:"center",gap:10,padding:"7px 0",borderTop:i===0?"none":`1px solid ${border}` }}>
-                            <span aria-hidden="true" style={{ fontSize:15,width:20,textAlign:"center" }}>{ACTIVITY_META[a.kind]?.icon || "•"}</span>
+                            <span aria-hidden="true" style={{ width:20,display:"flex",justifyContent:"center",color:textMute }}><Glyph d={ICON_PATHS[ACTIVITY_META[a.kind]?.icon] || ICON_PATHS.repeat} size={16}/></span>
                             <div style={{ flex:1,minWidth:0 }}>
                               <p style={{ margin:0,fontSize:12,fontWeight:600,color:textMain,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{activityText(a)}</p>
                               <p style={{ margin:0,fontSize:11,color:textMute,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{a.date ? formatDate(a.date) : ""}{a.note ? ` · ${a.note}` : ""}</p>
@@ -6680,11 +6470,6 @@ export default function App() {
                       <span style={{ flex:1,fontSize:13 }}>Bank Balance</span>
                       <span className={mny} style={{ fontSize:13,fontWeight:700,color:"#2563eb",minWidth:90,textAlign:"right" }}>₹{totalBankBalance.toLocaleString("en-IN")}</span>
                     </div>
-                    <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:10 }}>
-                      <div style={{ width:10,height:10,borderRadius:"50%",background:"#d97706",flexShrink:0 }}/>
-                      <div style={{ flex:1 }}><span style={{ fontSize:13 }}>Gold</span>{pot.goldGrams>0&&pot.goldRate>0&&<span className={mny} style={{ fontSize:11,color:textMute,marginLeft:6 }}>{pot.goldGrams}g × ₹{Number(pot.goldRate).toLocaleString("en-IN")}/g</span>}</div>
-                      <span className={mny} style={{ fontSize:13,fontWeight:700,color:"#d97706",minWidth:90,textAlign:"right" }}>₹{goldValue.toLocaleString("en-IN")}</span>
-                    </div>
                     {cardDues > 0 && (
                       <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:10 }}>
                         <div style={{ width:10,height:10,borderRadius:"50%",background:"#ef4444",flexShrink:0 }}/>
@@ -6714,23 +6499,6 @@ export default function App() {
                         )}
                       </div>
                     ))}
-                    <div style={{ paddingTop:10,borderTop:`1px solid ${border}` }}>
-                      <div style={{ display:"flex",alignItems:"center",gap:6,marginBottom:8 }}>
-                        <div style={{ width:8,height:8,borderRadius:"50%",background:"#d97706" }}/>
-                        <span style={{ fontSize:13,fontWeight:600 }}>Gold</span>
-                        {pot.goldRateUpdatedOn && <span style={{ fontSize:11,color:textMute,marginLeft:"auto" }}>Rate updated: {formatDate(pot.goldRateUpdatedOn)}</span>}
-                      </div>
-                      <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:6 }}>
-                        <div><p style={{ margin:"0 0 4px",fontSize:11,color:textMute }}>Weight (grams)</p><input type="number" inputMode="decimal" value={pot.goldGrams||""} onChange={e => setPot(p => ({ ...p,goldGrams:Number(e.target.value)||0 }))} placeholder="e.g. 24.5" style={{ ...inputStyle,textAlign:"right",fontWeight:700,color:"#d97706" }}/></div>
-                        <div><p style={{ margin:"0 0 4px",fontSize:11,color:textMute }}>Rate (₹/gram 24K)</p><input type="number" inputMode="decimal" value={pot.goldRate||""} onChange={e => setPot(p => ({ ...p,goldRate:Number(e.target.value)||0,goldRateUpdatedOn:today }))} placeholder="e.g. 9200" style={{ ...inputStyle,textAlign:"right",fontWeight:700,color:"#d97706" }}/></div>
-                      </div>
-                      {pot.goldGrams>0&&pot.goldRate>0&&(
-                        <div style={{ background:dark?"#422006":"#fffbeb",borderRadius:10,padding:"8px 12px",display:"flex",justifyContent:"space-between",alignItems:"center" }}>
-                          <span className={mny} style={{ fontSize:12,color:dark?"#d97706":"#92400e" }}>{pot.goldGrams}g × ₹{Number(pot.goldRate).toLocaleString("en-IN")}</span>
-                          <span className={mny} style={{ fontSize:14,fontWeight:800,color:"#d97706",fontFamily:"'DM Mono',monospace" }}>= ₹{goldValue.toLocaleString("en-IN")}</span>
-                        </div>
-                      )}
-                    </div>
                   </div>
                 </>
               )}
@@ -6751,7 +6519,7 @@ export default function App() {
                         across {goals.length} goal{goals.length===1?"":"s"} · ₹{unallocatedSavings.toLocaleString("en-IN")} savings free
                       </p>
                     </div>
-                    <div style={{ fontSize:34 }}>🎯</div>
+                    <IconTile d={ICON_PATHS.target} size={44}/>
                   </div>
                   <SavingsGoals goals={goals} dark={dark} cardBg={cardBg} border={border} textMute={textMute} textMain={textMain} subbg={subbg} inputBg={inputBg} inputBorder={inputBorder} today={today} isRetro={isRetro}
                     showGoalForm={showGoalForm} setShowGoalForm={setShowGoalForm} goalName={goalName} setGoalName={setGoalName} goalTarget={goalTarget} setGoalTarget={setGoalTarget}
@@ -6826,7 +6594,7 @@ export default function App() {
           {/* ════════════════════════════════════════════════════════════════
               ADD / SCAN / VOICE TAB
           ════════════════════════════════════════════════════════════════ */}
-          {!travelMode.active && !simpleMode && tab==="scanvoice" && (
+          {!travelMode.active && tab==="scanvoice" && (
             <>
               {renderExpenseForm("full")}
 
@@ -6834,63 +6602,34 @@ export default function App() {
                 <div style={{ flex:1,height:1,background:border }}/><span style={{ fontSize:11,fontWeight:600,color:textMute,textTransform:"uppercase",letterSpacing:"0.08em" }}>or use</span><div style={{ flex:1,height:1,background:border }}/>
               </div>
 
-              {/* Category budget exclusion manager */}
-              {excludedCats.length > 0 && (
-                <div style={{ background:dark?"rgba(99,102,241,0.07)":"rgba(99,102,241,0.05)",border:`1px solid ${dark?"rgba(99,102,241,0.2)":"rgba(99,102,241,0.15)"}`,borderRadius:12,padding:"8px 12px",marginBottom:12,display:"flex",alignItems:"center",gap:8 }}>
-                  <span style={{ fontSize:12 }}>🎁</span>
-                  <span style={{ fontSize:12,color:dark?"#818cf8":"#4f46e5",fontWeight:500,flex:1 }}>
-                    <strong>{excludedCats.join(", ")}</strong> excluded from budget
-                  </span>
+              {repeatables.length > 0 && !editingId && (
+                <div style={{ ...cardStyle,padding:"14px 16px" }}>
+                  <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:10 }}>
+                    <Glyph d={ICON_PATHS.repeat} color={textMute} size={16}/>
+                    <p style={{ margin:0,fontSize:13,fontWeight:600,color:textMain,flex:1 }}>Repeat a recent one</p>
+                    <span style={{ fontSize:11,color:textMute }}>fills the form</span>
+                  </div>
+                  <div style={{ display:"flex",flexDirection:"column" }}>
+                    {repeatables.map((e, k) => (
+                      <button key={e.id} onClick={() => { haptic(6); setAmount(String(e.amount)); setSelCat(e.category); setNote(e.note || ""); if (e.paySource) setPaySource(e.paySource); setDate(today); window.scrollTo({ top:0, behavior:"smooth" }); showToast("Filled in — check and tap Add"); }}
+                        style={{ display:"flex",alignItems:"center",gap:12,padding:"9px 0",background:"none",border:"none",borderTop:k ? `1px solid ${border}` : "none",cursor:"pointer",textAlign:"left",color:textMain,fontFamily:"inherit" }}>
+                        <CatTile name={e.category} size={34}/>
+                        <span style={{ flex:1,minWidth:0 }}>
+                          <span style={{ display:"block",fontSize:14,fontWeight:500,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{e.note || e.category}</span>
+                          <span style={{ display:"block",fontSize:11,color:textMute }}>{e.category} · {sourceName(e.paySource || "bank") || "Bank"}</span>
+                        </span>
+                        <span className={mny} style={{ fontSize:14,fontWeight:600 }}>₹{e.amount.toLocaleString("en-IN")}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
-              <div style={{ background:cardBg,border:cardBorder,borderRadius:R.card,padding:14,marginBottom:12,boxShadow:cardShadow }}>
-                <div style={{ display:"flex",alignItems:"center",gap:6,marginBottom:10 }}>
-                  <GridIcon/>
-                  <span style={{ fontSize:13,fontWeight:700,color:textMain }}>Manage Categories</span>
-                  <span style={{ fontSize:11,color:textMute,marginLeft:4 }}>monthly limit · budget exclusion</span>
-                </div>
-                <div style={{ display:"flex",flexDirection:"column",gap:6 }}>
-                  {categories.map(cat => {
-                    const cs = getCatStyle(cat.name);
-                    const excluded = !!cat.excludeFromBudget;
-                    const confirming = catDeleteConfirm === cat.name;
-                    const isOthers = cat.name === "Others";
-                    return (
-                      <div key={cat.name} style={{ display:"flex",alignItems:"center",flexWrap:"wrap",gap:10,padding:"7px 10px",borderRadius:10,background:dark?tn("#1f2937"):"#f8fafc",border:`1px solid ${excluded?(dark?"rgba(99,102,241,0.3)":"rgba(99,102,241,0.2)"):border}` }}>
-                        <span style={{ ...cs,padding:"2px 8px",borderRadius:99,fontSize:11,fontWeight:600,flex:1,display:"flex",alignItems:"center",gap:4 }}>
-                          {cat.name} {excluded && <span style={{ fontSize:10,opacity:0.8 }}>🎁</span>}
-                        </span>
-                        <div style={{ display:"flex",alignItems:"center",gap:6 }}>
-                          <input type="number" inputMode="decimal" key={`lim-${cat.name}-${cat.limit||0}`} defaultValue={cat.limit||""} placeholder="Limit ₹" title="Monthly limit for this category" aria-label="Monthly limit for this category"
-                            onBlur={e => { const v = e.target.value.trim(); if ((Number(v)||0) !== (Number(cat.limit)||0)) setCatLimit(cat.name, v); }}
-                            onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
-                            style={{ ...inputStyle,width:80,padding:"4px 8px",fontSize:12 }}/>
-                          <span style={{ fontSize:11,color:excluded?(dark?"#818cf8":"#4f46e5"):textMute,fontWeight:excluded?600:400 }}>
-                            {excluded?"gift/transfer":"expense"}
-                          </span>
-                          <button onClick={() => { haptic(6); toggleCatBudgetExclusion(cat.name); showToast(excluded?`${cat.name} back in budget`:`${cat.name} excluded from budget`); }}
-                            style={{ width:36,height:20,borderRadius:99,border:"none",cursor:"pointer",position:"relative",background:excluded?(dark?"#6366f1":"#4f46e5"):(dark?tn("#374151"):"#e5e7eb"),transition:"background 0.2s",flexShrink:0 }}>
-                            <div style={{ position:"absolute",top:2,left:excluded?18:2,width:16,height:16,borderRadius:"50%",background:"#fff",transition:"left 0.2s",boxShadow:"0 1px 3px rgba(0,0,0,0.2)" }}/>
-                          </button>
-                          {!isOthers && (
-                            <button onClick={() => renameCategory(cat.name)} title="Rename category" aria-label="Rename category" style={{ background:"none",border:"none",cursor:"pointer",color:textMute,display:"flex",alignItems:"center",padding:2,flexShrink:0 }}><EditIcon/></button>
-                          )}
-                          {!isOthers && (
-                            confirming
-                              ? <button onClick={() => { haptic([10,20,10]); deleteCategory(cat.name); }}
-                                  style={{ background:"#ef4444",color:"#fff",border:"none",borderRadius:8,padding:"4px 8px",fontSize:10,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap" }}>Confirm?</button>
-                              : <button onClick={() => { haptic(6); setCatDeleteConfirm(cat.name); }} title="Remove category" aria-label="Remove category"
-                                  style={{ background:"none",border:"none",cursor:"pointer",color:textMute,display:"flex",alignItems:"center",padding:2,flexShrink:0 }}><TrashIcon/></button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <VoiceLogger categories={categories} onAdd={handleVoiceAdd} dark={dark} cardBg={cardBg} border={border} textMute={textMute} textMain={textMain} inputBg={inputBg} inputBorder={inputBorder} accent={accent} isRetro={isRetro}/>
-              <ReceiptScanner categories={categories} onAdd={handleReceiptAdd} dark={dark} cardBg={cardBg} border={border} textMute={textMute} textMain={textMain} inputBg={inputBg} inputBorder={inputBorder} accent={accent} isRetro={isRetro}/>
+              <button onClick={() => { haptic(6); setShowCatManager(true); }}
+                style={{ ...cardStyle,width:"100%",display:"flex",alignItems:"center",gap:12,cursor:"pointer",textAlign:"left",color:textMain,fontFamily:"inherit" }}>
+                <span style={{ width:38,height:38,borderRadius:isRetro?0:12,background:subbg,display:"flex",alignItems:"center",justifyContent:"center",color:textMain }}><Glyph d={ICON_PATHS.grid} size={17}/></span>
+                <span style={{ flex:1 }}><span style={{ display:"block",fontSize:14,fontWeight:600 }}>Categories</span><span style={{ display:"block",fontSize:11,color:textMute }}>{categories.length} · limits, icons, colours</span></span>
+                <Glyph d={ICON_PATHS.chev} color={textMute} size={16}/>
+              </button>
 
               {/* ── NO-SPEND DAY BACK-FILL ── */}
               {(() => {
@@ -6901,7 +6640,7 @@ export default function App() {
                 return (
                   <div style={{ background:dark?"linear-gradient(135deg,#0a120a,#0d1f0d)":"linear-gradient(135deg,#f0fdf4,#dcfce7)",border:dark?"1px solid rgba(52,211,153,0.2)":"1px solid #86efac",borderRadius:16,padding:"14px 16px",marginTop:4,marginBottom:12 }}>
                     <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:10 }}>
-                      <span style={{ fontSize:16 }}>🌿</span>
+                      <Glyph d={ICON_PATHS.leaf} size={18}/>
                       <div>
                         <p style={{ margin:0,fontSize:13,fontWeight:700,color:dark?"#34d399":"#065f46" }}>No-Spend Day - Back Fill</p>
                         <p style={{ margin:0,fontSize:11,color:dark?"rgba(52,211,153,0.6)":"#16a34a" }}>Log a day you forgot to record</p>
@@ -6910,11 +6649,11 @@ export default function App() {
                     <div style={{ display:"flex",flexDirection:"column",gap:6 }}>
                       {missedDays.slice(0,5).map(d => {
                         return (
-                          <button key={d} onClick={() => { haptic([10,30,10]); logDay(d); showToast(`No-spend day logged for ${formatDate(d)} 🌿`); }}
+                          <button key={d} onClick={() => { haptic([10,30,10]); logDay(d); showToast(`No-spend day logged for ${formatDate(d)} `); }}
                             style={{ display:"flex",alignItems:"center",justifyContent:"space-between",width:"100%",padding:"9px 12px",borderRadius:10,border:dark?"1px solid rgba(52,211,153,0.25)":"1px solid #86efac",background:dark?"rgba(52,211,153,0.07)":"rgba(255,255,255,0.7)",cursor:"pointer",transition:"all 0.15s" }}>
                             <span style={{ fontSize:13,fontWeight:600,color:dark?"#6ee7b7":"#065f46" }}>{formatDate(d)}</span>
                             <span style={{ fontSize:11,fontWeight:700,padding:"3px 10px",borderRadius:99,background:dark?"rgba(52,211,153,0.18)":"#d1fae5",color:dark?"#34d399":"#059669",display:"flex",alignItems:"center",gap:4 }}>
-                              <span>🌿</span> Log no-spend
+                              Log no-spend
                             </span>
                           </button>
                         );
@@ -6929,11 +6668,11 @@ export default function App() {
           {/* ════════════════════════════════════════════════════════════════
               BILLS & LOANS TAB
           ════════════════════════════════════════════════════════════════ */}
-          {!travelMode.active && !simpleMode && tab==="bills" && (
+          {!travelMode.active && tab==="bills" && (
             <>
               {/* Sub-tab switcher */}
               <div style={{ display:"flex",background:subbg,borderRadius:14,padding:4,marginBottom:16,border:cardBorder }}>
-                {[["recurring","🔁 Bills"],["loans","🏦 Loans"],["cards","💳 Cards"]].map(([id,label]) => (
+                {[["recurring","Bills"],["loans","Loans"],["cards","Cards"]].map(([id,label]) => (
                   <button key={id} onClick={() => setBillsSubTab(id)}
                     style={{ flex:1,padding:"8px 6px",borderRadius:10,border:"none",cursor:"pointer",fontSize:12,fontWeight:700,
                       background:billsSubTab===id ? (dark?(isRetro?RETRO_THEME_DARK.subbg:tn("#1e293b")):"#fff") : "transparent",
@@ -6962,7 +6701,7 @@ export default function App() {
                   )}
                   {!showRForm && recurringSuggestions.length > 0 && (
                     <div style={{ ...cardStyle, border:tintBorder(dark?"#854d0e":"#fde68a"), background:dark?"rgba(234,179,8,0.06)":"#fffbeb" }}>
-                      <p style={{ margin:"0 0 2px",fontSize:13,fontWeight:700,color:textMain }}>💡 Looks recurring</p>
+                      <p style={{ margin:"0 0 2px",fontSize:13,fontWeight:700,color:textMain }}>Looks recurring</p>
                       <p style={{ margin:"0 0 8px",fontSize:11,color:textMute }}>Same spend in 3+ different months at about the same amount.</p>
                       {recurringSuggestions.map((s, i) => (
                         <div key={s.key} style={{ display:"flex",alignItems:"center",gap:8,padding:"8px 0",borderTop:i===0?"none":`1px solid ${border}` }}>
@@ -6998,7 +6737,7 @@ export default function App() {
                   }
                   {recurring.length===0
                     ? <div style={{ ...cardStyle,textAlign:"center",padding:40 }}>
-                        <p style={{ fontSize:28,marginBottom:8 }}>📋</p>
+                        <div style={{ marginBottom:8 }}><IconTile d={ICON_PATHS.list} size={48}/></div>
                         <p style={{ color:textMute,margin:0,fontWeight:600 }}>No bills yet</p>
                         <p style={{ color:textMute,fontSize:12,margin:"4px 0 0" }}>Add rent, subscriptions, utility bills here.</p>
                       </div>
@@ -7065,7 +6804,7 @@ export default function App() {
           {/* ════════════════════════════════════════════════════════════════
               SPLIT WITH FRIENDS TAB — kept separate from Expenses
           ════════════════════════════════════════════════════════════════ */}
-          {!travelMode.active && !simpleMode && tab==="split" && (
+          {!travelMode.active && tab==="split" && (
             <>
               <div style={cardStyle}>
                 <h2 style={{ margin:"0 0 12px",fontSize:14,fontWeight:600 }}>Friends</h2>
@@ -7176,7 +6915,7 @@ export default function App() {
                     Total ₹{splitResult.total.toLocaleString("en-IN")} across {splitItems.length} expense{splitItems.length!==1?"s":""}, {splitResult.balances.length} people involved
                   </p>
                   {splitResult.transactions.length===0
-                    ? <p style={{ margin:0,fontSize:13,color:textMain }}>Everyone's already even — nobody owes anything 🎉</p>
+                    ? <p style={{ margin:0,fontSize:13,color:textMain }}>Everyone's already even — nobody owes anything </p>
                     : (
                       <div style={{ display:"flex",flexDirection:"column",gap:6 }}>
                         {splitResult.transactions.map((t,i) => (
@@ -7261,48 +7000,215 @@ export default function App() {
         {/* ════════════════════════════════════════════════════════════════
             NOTIFICATION PANEL
         ════════════════════════════════════════════════════════════════ */}
-        {showNotifPanel && (
-          <>
-            <div onClick={() => setShowNotifPanel(false)} style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:200,backdropFilter:"blur(2px)" }}/>
-            <div style={{ position:"fixed",bottom:0,left:0,right:0,zIndex:201,background:cardBg,borderRadius:isRetro?"0":"20px 20px 0 0",maxHeight:"75vh",display:"flex",flexDirection:"column",boxShadow:"0 -8px 32px rgba(0,0,0,0.18)" }}>
-              <div style={{ display:"flex",justifyContent:"center",padding:"12px 0 4px",flexShrink:0 }}><div style={{ width:36,height:4,borderRadius:99,background:dark?tn("#374151"):"#e5e7eb" }}/></div>
-              <div style={{ padding:"0 20px 8px",display:"flex",justifyContent:"space-between",alignItems:"center",flexShrink:0 }}>
-                <p style={{ margin:0,fontSize:16,fontWeight:700,color:textMain }}>Notifications</p>
-                <div style={{ display:"flex",gap:8,alignItems:"center" }}>
-                  <button onClick={() => { haptic(8); toggleNotif(); }}
-                    style={{ display:"flex",alignItems:"center",gap:5,padding:"4px 10px",borderRadius:99,border:cardBorder,background:"none",cursor:"pointer",fontSize:12,fontWeight:600,color:notifEnabled?(dark?"#818cf8":"#4f46e5"):textMute }}>
-                    <BellIcon/>{notifEnabled?"On":"Off"}
-                  </button>
-                </div>
+        {showNotifPanel && (() => {
+          const tone = { card:"#A78BFA", emi:"#60A5FA", bill:"#5EB8D9", salary:"#34D399", limit:"#F59E0B", pace:"#F59E0B", backup:textMute };
+          const iconFor = a => a.type === "card" ? ICON_PATHS.card : a.type === "emi" ? ICON_PATHS.bank : a.type === "bill" ? CAT_GLYPHS.bills
+            : a.type === "salary" ? ICON_PATHS.wallet : a.type === "limit" ? catGlyph(categories.find(c => c.name === a.cat) || a.cat) : a.type === "pace" ? ICON_PATHS.trend : ICON_PATHS.download;
+          const small = { height:34,padding:"0 12px",borderRadius:isRetro?0:10,fontSize:12,fontWeight:600,cursor:"pointer",whiteSpace:"nowrap",fontFamily:"inherit" };
+          const primary = { ...small, background:navAccent, color:onAccent(navAccent), border:isRetro?`2px solid ${retroLine}`:"none" };
+          const ghost = { ...small, background:"none", color:textMute, border:`1px solid ${border}`, fontWeight:500 };
+          const done = key => { haptic(5); setDismissedMap(p => ({ ...p, [key]: today })); };
+          const actionsFor = a => {
+            if (a.type === "card") return <><button style={primary} onClick={() => { haptic(8); payFromReminder(a.item, "bank"); setShowNotifPanel(false); }}>Pay bill</button><button style={ghost} onClick={() => done(a.item.id)}>Remind me tomorrow</button></>;
+            if (a.type === "emi") return <><button style={primary} onClick={() => { haptic([10,30,10]); payFromReminder(a.item, "bank"); }}>Pay EMI</button><button style={ghost} onClick={() => done(a.item.id)}>Remind me tomorrow</button></>;
+            if (a.type === "bill") { const r = recurring.find(x => x.id === a.item.id); return <><button style={primary} onClick={() => { haptic([10,30,10]); payFromReminder(a.item, "bank"); }}>Mark paid</button>{r && <button style={ghost} onClick={() => skipRecurring(r)}>Skip this time</button>}<button style={ghost} onClick={() => done(a.item.id)}>Tomorrow</button></>; }
+            if (a.type === "salary") return <><button style={primary} onClick={() => { haptic([10,30,10]); creditIncome(a.inc); }}>Mark received</button><button style={ghost} onClick={() => done(a.key)}>Not yet</button></>;
+            if (a.type === "limit") return <><button style={ghost} onClick={() => { setShowNotifPanel(false); setDrillCat(a.cat); setTab("expenses"); }}>See spends</button><button style={ghost} onClick={() => done(a.key)}>Hide for today</button></>;
+            if (a.type === "pace") return <button style={ghost} onClick={() => done(a.key)}>Hide for today</button>;
+            return <><button style={primary} onClick={() => { exportData(); }}>Back up now</button><button style={ghost} onClick={() => done(a.key)}>Later</button></>;
+          };
+          const Row = ({ a, first }) => (
+            <div style={{ display:"flex",gap:12,padding:"13px 0",borderTop:first ? "none" : `1px solid ${border}` }}>
+              <span style={{ width:38,height:38,borderRadius:isRetro?0:12,background:`${tone[a.type]}22`,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}><Glyph d={iconFor(a)} color={tone[a.type]} size={18}/></span>
+              <div style={{ flex:1,minWidth:0 }}>
+                <p style={{ margin:0,fontSize:13,fontWeight:600,lineHeight:1.35,color:a.urgent ? (dark ? "#FCA5A5" : "#B91C1C") : textMain }}>{a.title}</p>
+                <p className={mny} style={{ margin:"3px 0 0",fontSize:11,color:textMute,lineHeight:1.45 }}>{a.sub}</p>
+                <div style={{ display:"flex",gap:8,marginTop:9,flexWrap:"wrap" }}>{actionsFor(a)}</div>
               </div>
-              <div style={{ overflowY:"auto",flex:1,padding:"0 20px 20px" }}>
-                {reminders.length>0 && (
-                  <div style={{ marginBottom:16 }}>
-                    <p style={{ margin:"0 0 8px",fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",color:textMute }}>Due soon</p>
-                    {reminders.map(item => (
-                      <div key={item.id} style={{ display:"flex",alignItems:"center",gap:10,padding:"10px 12px",background:dark?tn("#1f2937"):"#f8fafc",borderRadius:12,marginBottom:6,border:cardBorder }}>
-                        <div style={{ fontSize:18,flexShrink:0 }}>{item.daysUntil<0?"⚠️":item.daysUntil===0?"🔔":"⏰"}</div>
-                        <div style={{ flex:1 }}>
-                          <p style={{ margin:0,fontSize:13,fontWeight:700,color:item.daysUntil<0?"#ef4444":item.daysUntil===0?"#f97316":"#f59e0b" }}>{item.name}</p>
-                          <p style={{ margin:"1px 0 0",fontSize:11,color:textMute }}>₹{item.amount.toLocaleString("en-IN")} · {item.daysUntil<0?`${Math.abs(item.daysUntil)}d overdue`:item.daysUntil===0?"due today":item.daysUntil===1?"due tomorrow":`due in ${item.daysUntil} days`}</p>
-                        </div>
-                        <button onClick={() => { haptic([10,30,10]); payFromReminder(item,"bank"); setShowNotifPanel(false); }} style={{ background:dark?"#064e3b":"#d1fae5",color:dark?"#34d399":"#065f46",border:"none",borderRadius:8,padding:"5px 10px",fontSize:11,fontWeight:700,cursor:"pointer" }}>Pay</button>
-                        <button onClick={() => { haptic(5); dismissReminder(item.id); }} style={{ background:"none",border:cardBorder,borderRadius:8,padding:0,width:32,height:32,minWidth:32,minHeight:32,cursor:"pointer",color:textMute,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}><XIcon/></button>
-                      </div>
-                    ))}
+            </div>
+          );
+          const Toggle = ({ k, title, sub, first }) => (
+            <div style={{ display:"flex",alignItems:"center",gap:12,padding:"12px 0",borderTop:first ? "none" : `1px solid ${border}` }}>
+              <div style={{ flex:1 }}><p style={{ margin:0,fontSize:13,fontWeight:500,color:textMain }}>{title}</p><p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>{sub}</p></div>
+              <button role="switch" aria-checked={!!alertPrefs[k]} aria-label={title} onClick={() => { haptic(6); setAlertPrefs(p => ({ ...p, [k]: !p[k] })); }}
+                style={{ width:46,height:28,borderRadius:14,border:"none",cursor:"pointer",position:"relative",background:alertPrefs[k] ? navAccent : subbg,flexShrink:0 }}>
+                <span style={{ position:"absolute",top:3,left:alertPrefs[k] ? 21 : 3,width:22,height:22,borderRadius:"50%",background:alertPrefs[k] ? onAccent(navAccent) : textMute,transition:"left 0.15s" }}/>
+              </button>
+            </div>
+          );
+          const group = { background:subbg,border:`1px solid ${border}`,borderRadius:isRetro?0:16,padding:"2px 14px",marginBottom:12 };
+          const lab = { margin:"12px 0 0",fontSize:11,fontWeight:600,letterSpacing:"0.14em",textTransform:"uppercase",color:textMute };
+          return (
+          <>
+            <div onClick={() => setShowNotifPanel(false)} style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:200,backdropFilter:"blur(2px)" }}/>
+            <div role="dialog" aria-label="Notifications" style={{ position:"fixed",bottom:0,left:0,right:0,zIndex:201,background:cardBg,borderRadius:isRetro?"0":"24px 24px 0 0",maxHeight:"85vh",display:"flex",flexDirection:"column",boxShadow:"0 -8px 32px rgba(0,0,0,0.3)",borderTop:isRetro?`3px solid ${retroLine}`:`1px solid ${border}`,maxWidth:640,margin:"0 auto" }}>
+              <div style={{ display:"flex",justifyContent:"center",padding:"10px 0 2px",flexShrink:0 }}><div style={{ width:38,height:4,borderRadius:2,background:border }}/></div>
+              <div style={{ padding:"4px 18px 10px",display:"flex",alignItems:"center",gap:8,flexShrink:0 }}>
+                {notifView === "settings" && <button onClick={() => setNotifView("list")} aria-label="Back" style={{ width:40,height:40,borderRadius:isRetro?0:12,background:subbg,border:`1px solid ${border}`,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:textMain }}><span style={{ display:"flex",transform:"rotate(180deg)" }}><Glyph d={ICON_PATHS.chev} size={17}/></span></button>}
+                <p style={{ margin:0,flex:1,fontSize:18,fontWeight:600,color:textMain }}>{notifView === "settings" ? "Alerts" : "Notifications"}</p>
+                {notifView === "list" && <button onClick={() => setNotifView("settings")} aria-label="Alert settings" style={{ width:40,height:40,borderRadius:isRetro?0:12,background:subbg,border:`1px solid ${border}`,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:textMain }}><Glyph d={ICON_PATHS.clock} size={17}/></button>}
+                <button onClick={() => setShowNotifPanel(false)} aria-label="Close" style={{ width:40,height:40,borderRadius:isRetro?0:12,background:subbg,border:`1px solid ${border}`,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:textMain }}><XIcon/></button>
+              </div>
+              <div style={{ overflowY:"auto",flex:1,padding:"0 18px 24px" }}>
+                {notifView === "list" && <>
+                  {alerts.act.length > 0 && <div style={group}><p style={lab}>Needs action · {alerts.act.length}</p>{alerts.act.map((a, i) => <Row key={a.key} a={a} first={i === 0}/>)}</div>}
+                  {alerts.heads.length > 0 && <div style={group}><p style={lab}>Heads-up</p>{alerts.heads.map((a, i) => <Row key={a.key} a={a} first={i === 0}/>)}</div>}
+                  {alerts.act.length === 0 && alerts.heads.length === 0 && (
+                    <div style={{ textAlign:"center",padding:"36px 0" }}>
+                      <span style={{ display:"inline-flex",width:52,height:52,borderRadius:isRetro?0:16,background:subbg,alignItems:"center",justifyContent:"center",color:textMute }}><Glyph d={ICON_PATHS.check} size={22}/></span>
+                      <p style={{ margin:"12px 0 0",fontSize:14,fontWeight:600,color:textMain }}>All clear</p>
+                      <p style={{ margin:"4px 0 0",fontSize:12,color:textMute }}>Nothing due in the next 3 days and no limits close.</p>
+                    </div>
+                  )}
+                </>}
+                {notifView === "settings" && <>
+                  <div style={group}>
+                    <Toggle k="bills" title="Bills and EMIs" sub="From 3 days before, until paid" first/>
+                    <Toggle k="cards" title="Credit card due dates" sub="From 3 days before, until paid"/>
+                    <Toggle k="limits" title="Category limits" sub="At 80% and when crossed"/>
+                    <Toggle k="pace" title="Spending pace" sub="When you're heading over budget"/>
+                    <Toggle k="salary" title="Income reminder" sub="If a monthly income isn't marked by the 3rd"/>
+                    <Toggle k="backup" title="Backup reminder" sub="When your last backup is over 14 days old"/>
                   </div>
-                )}
-                {reminders.length===0 && (
-                  <div style={{ textAlign:"center",padding:"40px 0" }}>
-                    <p style={{ fontSize:28,marginBottom:8 }}>🔕</p>
-                    <p style={{ margin:0,fontSize:13,fontWeight:600,color:textMain }}>All clear</p>
-                    <p style={{ margin:"4px 0 0",fontSize:12,color:textMute }}>No payments due today or tomorrow</p>
+                  <div style={group}>
+                    <div style={{ display:"flex",alignItems:"center",gap:12,padding:"12px 0" }}>
+                      <div style={{ flex:1 }}><p style={{ margin:0,fontSize:13,fontWeight:500,color:textMain }}>Phone notifications</p><p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>Due-date reminders when you open the app. They never show amounts or names.</p></div>
+                      <button role="switch" aria-checked={!!notifEnabled} aria-label="Phone notifications" onClick={() => { haptic(6); toggleNotif(); }}
+                        style={{ width:46,height:28,borderRadius:14,border:"none",cursor:"pointer",position:"relative",background:notifEnabled ? navAccent : subbg,flexShrink:0 }}>
+                        <span style={{ position:"absolute",top:3,left:notifEnabled ? 21 : 3,width:22,height:22,borderRadius:"50%",background:notifEnabled ? onAccent(navAccent) : textMute,transition:"left 0.15s" }}/>
+                      </button>
+                    </div>
                   </div>
-                )}
+                  <p style={{ margin:"0 4px",fontSize:11,color:textMute,lineHeight:1.5 }}>mySpendr keeps everything on this phone with no server, so it can only check what's due while the app is open. Opening it once a day is enough to catch everything.</p>
+                </>}
               </div>
             </div>
           </>
-        )}
+          );
+        })()}
+
+        {showCatManager && (() => {
+          const q = catSearch.trim().toLowerCase();
+          const withLimit = categories.filter(c => Number(c.limit) > 0);
+          const near = withLimit.filter(c => (catSpendThisMonth[c.name] || 0) >= c.limit * 0.8);
+          const base = catFilter === "limits" ? withLimit : catFilter === "near" ? near : categories;
+          const shown = base.filter(c => !q || c.name.toLowerCase().includes(q));
+          const inBudget = shown.filter(c => !c.excludeFromBudget), outBudget = shown.filter(c => c.excludeFromBudget);
+          const pill = (id, label) => (
+            <button key={id} onClick={() => { haptic(5); setCatFilter(id); }} aria-pressed={catFilter === id}
+              style={{ fontSize:12,fontWeight:catFilter === id ? 600 : 500,padding:"7px 12px",borderRadius:99,background:catFilter === id ? navAccent : subbg,color:catFilter === id ? onAccent(navAccent) : textMute,border:`1px solid ${catFilter === id ? navAccent : border}`,cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap" }}>{label}</button>
+          );
+          const row = (c, k) => {
+            const s = catSpendThisMonth[c.name] || 0, lim = Number(c.limit) || 0, pct = lim ? Math.min(100, Math.round(s * 100 / lim)) : 0;
+            const col = getCatAccent(c.name);
+            return (
+              <button key={c.name} onClick={() => { haptic(6); setCatDeleteConfirm(null); setEditCat({ orig:c.name, name:c.name, limit: lim ? String(lim) : "", colorIdx:c.colorIdx, icon:c.icon || "", excludeFromBudget:!!c.excludeFromBudget }); }}
+                style={{ width:"100%",display:"flex",alignItems:"center",gap:12,padding:"11px 0",background:"none",border:"none",borderTop:k ? `1px solid ${border}` : "none",cursor:"pointer",textAlign:"left",color:textMain,fontFamily:"inherit" }}>
+                <CatTile name={c.name} size={38}/>
+                <span style={{ flex:1,minWidth:0 }}>
+                  <span style={{ display:"block",fontSize:14,fontWeight:500 }}>{c.name}</span>
+                  {lim > 0 && <span style={{ display:"block",height:4,borderRadius:2,background:subbg,marginTop:7,overflow:"hidden" }}><span style={{ display:"block",height:"100%",width:`${pct}%`,background:pct >= 90 ? "#EF4444" : col }}/></span>}
+                </span>
+                <span className={mny} style={{ fontSize:12,color:textMute,whiteSpace:"nowrap" }}>{lim ? `₹${s.toLocaleString("en-IN")} / ₹${lim.toLocaleString("en-IN")}` : s ? `₹${s.toLocaleString("en-IN")}` : "—"}</span>
+                <Glyph d={ICON_PATHS.chev} color={textMute} size={15}/>
+              </button>
+            );
+          };
+          const group = { background:subbg,border:`1px solid ${border}`,borderRadius:isRetro?0:18,padding:"2px 14px",marginBottom:12 };
+          return (
+            <>
+              <div onClick={() => setShowCatManager(false)} style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:205 }}/>
+              <div role="dialog" aria-label="Categories" style={{ position:"fixed",bottom:0,left:0,right:0,top:"6vh",zIndex:206,background:cardBg,borderRadius:isRetro?0:"24px 24px 0 0",display:"flex",flexDirection:"column",maxWidth:640,margin:"0 auto",borderTop:isRetro?`3px solid ${retroLine}`:`1px solid ${border}` }}>
+                <div style={{ display:"flex",justifyContent:"center",padding:"10px 0 2px" }}><div style={{ width:38,height:4,borderRadius:2,background:border }}/></div>
+                <div style={{ display:"flex",alignItems:"center",gap:10,padding:"4px 18px 12px" }}>
+                  <p style={{ margin:0,flex:1,fontSize:18,fontWeight:600,color:textMain }}>Categories</p>
+                  <button onClick={() => { haptic(6); setCatDeleteConfirm(null); setEditCat({ isNew:true, orig:"", name:"", limit:"", colorIdx: categories.length % CAT_PALETTE.length, icon:"", excludeFromBudget:false }); }}
+                    style={{ height:40,padding:"0 14px",borderRadius:isRetro?0:12,background:navAccent,color:onAccent(navAccent),border:isRetro?`2px solid ${retroLine}`:"none",fontWeight:600,fontSize:13,display:"flex",alignItems:"center",gap:6,cursor:"pointer",fontFamily:"inherit" }}>
+                    <Glyph d={ICON_PATHS.plus} size={15} width={2.2}/>New
+                  </button>
+                  <button onClick={() => setShowCatManager(false)} aria-label="Close" style={{ width:40,height:40,borderRadius:isRetro?0:12,background:subbg,border:`1px solid ${border}`,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:textMain }}><XIcon/></button>
+                </div>
+                <div style={{ padding:"0 18px",display:"flex",flexDirection:"column",gap:10 }}>
+                  <label style={{ display:"flex",alignItems:"center",gap:10,height:46,padding:"0 14px",borderRadius:isRetro?0:14,background:subbg,border:`1px solid ${border}` }}>
+                    <Glyph d={ICON_PATHS.search} color={textMute} size={16}/>
+                    <input value={catSearch} onChange={e => setCatSearch(e.target.value)} placeholder={`Search ${categories.length} categories`} aria-label="Search categories"
+                      style={{ flex:1,minWidth:0,background:"none",border:"none",outline:"none",color:textMain,fontSize:16,fontFamily:"inherit" }}/>
+                  </label>
+                  <div style={{ display:"flex",gap:8,overflowX:"auto" }}>
+                    {pill("all", `All ${categories.length}`)}{pill("limits", `With limits ${withLimit.length}`)}{pill("near", `Near limit ${near.length}`)}
+                  </div>
+                </div>
+                <div style={{ overflowY:"auto",flex:1,padding:"12px 18px 28px" }}>
+                  {inBudget.length > 0 && <div style={group}>{inBudget.map(row)}</div>}
+                  {outBudget.length > 0 && <>
+                    <p style={{ margin:"4px 4px 8px",fontSize:11,fontWeight:600,letterSpacing:"0.14em",textTransform:"uppercase",color:textMute }}>Left out of the budget</p>
+                    <div style={group}>{outBudget.map(row)}</div>
+                  </>}
+                  {shown.length === 0 && <p style={{ textAlign:"center",fontSize:13,color:textMute,padding:"24px 0" }}>No categories match.</p>}
+                </div>
+              </div>
+            </>
+          );
+        })()}
+
+        {editCat && (() => {
+          const ec = editCat;
+          const set = patch => setEditCat(p => ({ ...p, ...patch }));
+          const col = catColorFor(ec.colorIdx);
+          const isOthers = ec.orig === "Others";
+          const field = { height:46,borderRadius:isRetro?0:12,background:subbg,border:`1px solid ${border}`,color:textMain,padding:"0 12px",fontSize:16,outline:"none",width:"100%",boxSizing:"border-box",fontFamily:"inherit" };
+          const lab = { display:"flex",flexDirection:"column",gap:6,fontSize:11,color:textMute,minWidth:0 };
+          return (
+            <>
+              <div onClick={() => setEditCat(null)} style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:215 }}/>
+              <div role="dialog" aria-label={ec.isNew ? "New category" : `Edit ${ec.orig}`} style={{ position:"fixed",left:0,right:0,bottom:0,zIndex:216,background:cardBg,borderRadius:isRetro?0:"26px 26px 0 0",borderTop:isRetro?`3px solid ${retroLine}`:`1px solid ${border}`,padding:"10px 20px 24px",display:"flex",flexDirection:"column",gap:16,maxWidth:640,margin:"0 auto",maxHeight:"92vh",overflowY:"auto",boxSizing:"border-box" }}>
+                <span style={{ alignSelf:"center",width:38,height:4,borderRadius:2,background:border }}/>
+                <div style={{ display:"flex",alignItems:"center",gap:12 }}>
+                  <CatTile name={ec.orig || ec.name} size={52} color={col} icon={ec.icon}/>
+                  <div style={{ flex:1,minWidth:0 }}><p style={{ margin:0,fontSize:11,color:textMute }}>{ec.isNew ? "New category" : "Category"}</p><p style={{ margin:"2px 0 0",fontSize:20,fontWeight:600,color:textMain,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>{ec.name || "Untitled"}</p></div>
+                  <button onClick={() => setEditCat(null)} aria-label="Close" style={{ width:40,height:40,borderRadius:isRetro?0:12,background:subbg,border:"none",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:textMain }}><XIcon/></button>
+                </div>
+                <div style={{ display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:10 }}>
+                  <label style={lab}>Name<input value={ec.name} disabled={isOthers} maxLength={30} onChange={e => set({ name:e.target.value })} style={{ ...field,opacity:isOthers ? 0.6 : 1 }}/></label>
+                  <label style={lab}>Monthly limit<input value={ec.limit} inputMode="decimal" placeholder="No limit" onChange={e => set({ limit:e.target.value })} style={field}/></label>
+                </div>
+                <div>
+                  <p style={{ margin:"0 0 8px",fontSize:11,color:textMute }}>Icon</p>
+                  <div style={{ display:"grid",gridTemplateColumns:"repeat(6,minmax(0,1fr))",gap:8 }}>
+                    {CAT_ICON_CHOICES.map(k => { const on = (ec.icon || "") === k || (!ec.icon && catGlyph({ name: ec.name }) === CAT_GLYPHS[k]); return (
+                      <button key={k} onClick={() => set({ icon:k })} aria-label={`Icon: ${k}`} aria-pressed={on}
+                        style={{ height:44,borderRadius:isRetro?0:12,background:on ? `${col}26` : subbg,border:`1px solid ${on ? col : border}`,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer" }}>
+                        <Glyph d={CAT_GLYPHS[k]} color={on ? col : textMain} size={18}/>
+                      </button>
+                    ); })}
+                  </div>
+                </div>
+                <div>
+                  <p style={{ margin:"0 0 8px",fontSize:11,color:textMute }}>Colour</p>
+                  <div style={{ display:"flex",gap:10,flexWrap:"wrap" }}>
+                    {CAT_PALETTE.map((_, k) => { const c = catColorFor(k); const on = ec.colorIdx % CAT_PALETTE.length === k; return (
+                      <button key={k} onClick={() => set({ colorIdx:k })} aria-label={`Colour ${k + 1}`} aria-pressed={on}
+                        style={{ width:32,height:32,borderRadius:"50%",background:c,border:"none",cursor:"pointer",boxShadow:on ? `0 0 0 2px ${cardBg}, 0 0 0 4px ${c}` : "none" }}/>
+                    ); })}
+                  </div>
+                </div>
+                <div style={{ display:"flex",alignItems:"center",gap:12,padding:"12px 14px",borderRadius:isRetro?0:14,background:subbg,border:`1px solid ${border}` }}>
+                  <div style={{ flex:1 }}><p style={{ margin:0,fontSize:13,fontWeight:500,color:textMain }}>Count towards budget</p><p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>Turn off for gifts, transfers, investments</p></div>
+                  <button role="switch" aria-checked={!ec.excludeFromBudget} aria-label="Count towards budget" onClick={() => set({ excludeFromBudget:!ec.excludeFromBudget })}
+                    style={{ width:46,height:28,borderRadius:14,border:"none",cursor:"pointer",position:"relative",background:!ec.excludeFromBudget ? navAccent : cardBg,flexShrink:0 }}>
+                    <span style={{ position:"absolute",top:3,left:!ec.excludeFromBudget ? 21 : 3,width:22,height:22,borderRadius:"50%",background:!ec.excludeFromBudget ? onAccent(navAccent) : textMute,transition:"left 0.15s" }}/>
+                  </button>
+                </div>
+                <div style={{ display:"flex",gap:10 }}>
+                  {!ec.isNew && !isOthers && (catDeleteConfirm === ec.orig
+                    ? <button onClick={() => { haptic([10,20,10]); deleteCategory(ec.orig); setEditCat(null); setCatDeleteConfirm(null); }} style={{ height:50,padding:"0 14px",borderRadius:isRetro?0:14,background:"#DC2626",border:"none",color:"#fff",fontWeight:600,fontSize:13,cursor:"pointer",fontFamily:"inherit" }}>Delete — spends move to Others</button>
+                    : <button onClick={() => { haptic(6); setCatDeleteConfirm(ec.orig); }} style={{ height:50,padding:"0 16px",borderRadius:isRetro?0:14,background:"none",border:`1px solid ${border}`,color:dark ? "#FCA5A5" : "#B91C1C",fontWeight:600,fontSize:14,display:"flex",alignItems:"center",gap:6,cursor:"pointer",fontFamily:"inherit" }}><TrashIcon/>Delete</button>)}
+                  <button onClick={() => { haptic([10,20,10]); saveCatEdit(); }} style={{ flex:1,height:50,borderRadius:isRetro?0:14,background:navAccent,border:isRetro?`2px solid ${retroLine}`:"none",color:onAccent(navAccent),fontWeight:600,fontSize:15,cursor:"pointer",fontFamily:"inherit" }}>{ec.isNew ? "Add category" : "Save"}</button>
+                </div>
+              </div>
+            </>
+          );
+        })()}
 
         {showImport && (
           <StatementImport categories={categories} expenses={expenses} banks={banks} cards={cards}
@@ -7320,8 +7226,8 @@ export default function App() {
             <div style={{ position:"fixed",bottom:0,left:0,right:0,zIndex:201,background:cardBg,borderRadius:isRetro?"0":"20px 20px 0 0",padding:"0 0 env(safe-area-inset-bottom,20px)",boxShadow:"0 -8px 32px rgba(0,0,0,0.18)",display:"flex",flexDirection:"column",maxHeight:"88vh" }}>
               <div style={{ display:"flex",justifyContent:"center",padding:"12px 0 4px",flexShrink:0 }}><div style={{ width:36,height:4,borderRadius:99,background:dark?tn("#374151"):"#e5e7eb" }}/></div>
               <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"0 20px 8px",flexShrink:0 }}>
-                <p style={{ margin:0,fontSize:16,fontWeight:700,color:textMain }}>Settings</p>
-                <button onClick={() => setShowSettings(false)} style={{ background:"none",border:cardBorder,borderRadius:8,padding:"4px 10px",cursor:"pointer",fontSize:12,color:textMute,fontWeight:600 }}>✕ Close</button>
+                <p style={{ margin:0,fontSize:18,fontWeight:600,color:textMain }}>Settings</p>
+                <button onClick={() => setShowSettings(false)} aria-label="Close" style={{ width:40,height:40,borderRadius:isRetro?0:12,background:subbg,border:`1px solid ${border}`,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:textMain }}><XIcon/></button>
               </div>
               <div style={{ padding:"0 20px 16px",overflowY:"auto",WebkitOverflowScrolling:"touch" }}>
 
@@ -7329,13 +7235,10 @@ export default function App() {
                 <div style={{ padding:"12px 0",borderBottom:`1px solid ${border}` }}>
                   <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:editingName?8:0 }}>
                     <div style={{ display:"flex",alignItems:"center",gap:10 }}>
-                      <div style={{ width:36,height:36,borderRadius:isRetro?0:"50%",background:avatarColor(userName,isRetro),border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}>
-                        {avatarId && avatarId !== "initials"
-                          ? <span style={{ fontSize:20,lineHeight:1 }}>{avatarId}</span>
-                          : <span style={{ fontSize:13,fontWeight:800,color:isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):"#fff" }}>{getInitials(userName)}</span>
-                        }
-                      </div>
-                      <div><p style={{ margin:0,fontSize:14,color:textMain }}>{userName||"Set your name"}</p><p style={{ margin:0,fontSize:11,color:textMute }}>Tap to edit</p></div>
+                      {isRetro
+                        ? <div style={{ width:48,height:48,background:avatarColor(userName,isRetro),border:`2px solid ${retroLine}`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:16,fontWeight:800,color:retroLine,flexShrink:0 }}>{getInitials(userName)}</div>
+                        : <div style={{ width:52,height:52,borderRadius:"50%",padding:2,background:TIERS[tier].card,flexShrink:0,boxSizing:"border-box" }}><div style={{ width:"100%",height:"100%",borderRadius:"50%",background:cardBg,display:"flex",alignItems:"center",justifyContent:"center",fontSize:17,fontWeight:600,color:textMain }}>{getInitials(userName)}</div></div>}
+                      <div><p style={{ margin:0,fontSize:16,fontWeight:600,color:textMain }}>{userName||"Set your name"}</p><p style={{ margin:"2px 0 0",fontSize:11,color:textMute }}>{TIERS[tier].name} tier · best streak {streak.longestStreak || 0} day{(streak.longestStreak || 0) === 1 ? "" : "s"}</p></div>
                     </div>
                     <button onClick={() => { setEditingName(e => !e); setNameInput(userName); }} style={btnSecondary}>{editingName?"Cancel":"Edit"}</button>
                   </div>
@@ -7345,21 +7248,6 @@ export default function App() {
                         <input value={nameInput} onChange={e => setNameInput(e.target.value)} placeholder="Your name" onKeyDown={e => e.key==="Enter"&&saveName()}
                           style={{ flex:1,background:dark?tn("#1f2937"):"#f8fafc",border:`1px solid ${dark?tn("#374151"):"#e5e7eb"}`,color:textMain,borderRadius:10,padding:"7px 12px",fontSize:13,outline:"none" }} autoFocus/>
                         <button onClick={saveName} style={{ background:accent,color:onAccent(accent),border:"none",borderRadius:10,padding:"7px 14px",fontSize:13,fontWeight:600,cursor:"pointer" }}>Save</button>
-                      </div>
-                      <p style={{ margin:"0 0 8px",fontSize:12,fontWeight:600,color:textMute }}>Profile picture</p>
-                      <div style={{ display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:6 }}>
-                        {AVATAR_OPTIONS.map(av => {
-                          const isActive = avatarId === av.id;
-                          return (
-                            <button key={av.id} onClick={() => { haptic(6); setAvatarId(av.id); }}
-                              style={{ height:44,borderRadius:12,border:isActive?`2px solid ${accent}`:`1px solid ${border}`,background:isActive?(dark?"rgba(255,255,255,0.07)":"rgba(0,0,0,0.04)"):"none",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",transition:"all 0.15s" }}>
-                              {av.emoji
-                                ? <span style={{ fontSize:22,lineHeight:1 }}>{av.emoji}</span>
-                                : <div style={{ width:26,height:26,borderRadius:isRetro?0:"50%",background:avatarColor(userName,isRetro),border:isRetro?`2px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:"none",display:"flex",alignItems:"center",justifyContent:"center" }}><span style={{ fontSize:10,fontWeight:800,color:isRetro?(dark?RETRO_THEME_DARK.border:RETRO_THEME.border):"#fff" }}>{getInitials(userName)||"A"}</span></div>
-                              }
-                            </button>
-                          );
-                        })}
                       </div>
                     </>
                   )}
@@ -7374,14 +7262,29 @@ export default function App() {
                   <p style={{ margin:"4px 0 0",fontSize:11,color:textMute }}>Used for "Request" links when friends owe you in Split.</p>
                 </div>
 
-                {/* Notifications */}
-                <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 0",borderBottom:`1px solid ${border}` }}>
-                  <div style={{ display:"flex",alignItems:"center",gap:10 }}>
-                    <BellIcon/>
-                    <div><span style={{ fontSize:14,color:textMain }}>Notifications</span><p style={{ margin:0,fontSize:11,color:textMute }}>Reminders 3 days before each due date</p></div>
-                  </div>
-                  <button onClick={toggleNotif} style={{ width:44,height:24,borderRadius:99,border:"none",cursor:"pointer",position:"relative",background:notifEnabled?"#4f46e5":"#e5e7eb",transition:"background 0.2s" }}>
-                    <div style={{ position:"absolute",top:2,left:notifEnabled?22:2,width:20,height:20,borderRadius:"50%",background:"#fff",transition:"left 0.2s",boxShadow:"0 1px 4px rgba(0,0,0,0.2)" }}/>
+                {/* Quick rows */}
+                <div style={{ margin:"12px 0",background:subbg,border:`1px solid ${border}`,borderRadius:isRetro?0:16,padding:"2px 14px" }}>
+                  {[
+                    [CAT_GLYPHS.groceries, "Categories", `${categories.length}`, () => { setShowSettings(false); setShowCatManager(true); }],
+                    [ICON_PATHS.bell, "Alerts", `${Object.values(alertPrefs).filter(Boolean).length} on`, () => { setShowSettings(false); setNotifView("settings"); setShowNotifPanel(true); }],
+                    [ICON_PATHS.users, "Split with friends", splits.length ? `${splits.length}` : "", () => { setShowSettings(false); setTab("split"); }],
+                  ].map(([d, label, value, go], k) => (
+                    <button key={label} onClick={() => { haptic(6); go(); }}
+                      style={{ width:"100%",display:"flex",alignItems:"center",gap:12,padding:"11px 0",background:"none",border:"none",borderTop:k ? `1px solid ${border}` : "none",cursor:"pointer",color:textMain,textAlign:"left",fontFamily:"inherit" }}>
+                      <span style={{ width:34,height:34,borderRadius:isRetro?0:10,background:cardBg,display:"flex",alignItems:"center",justifyContent:"center" }}><Glyph d={d} size={17}/></span>
+                      <span style={{ flex:1,fontSize:14 }}>{label}</span><span style={{ fontSize:12,color:textMute }}>{value}</span>
+                      <Glyph d={ICON_PATHS.chev} color={textMute} size={15}/>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Privacy */}
+                <div style={{ display:"flex",alignItems:"center",gap:12,padding:"12px 0",borderBottom:`1px solid ${border}` }}>
+                  <span style={{ display:"flex",color:textMute }}><Glyph d={ICON_PATHS.shield} size={16}/></span>
+                  <div style={{ flex:1 }}><span style={{ fontSize:14,color:textMain }}>Hide amounts when the app opens</span><p style={{ margin:0,fontSize:11,color:textMute }}>Hold a card or tap the eye to see them</p></div>
+                  <button role="switch" aria-checked={hideOnOpen} aria-label="Hide amounts when the app opens" onClick={() => { haptic(6); setHideOnOpen(v => !v); }}
+                    style={{ width:46,height:28,borderRadius:14,border:"none",cursor:"pointer",position:"relative",background:hideOnOpen ? navAccent : subbg,flexShrink:0 }}>
+                    <span style={{ position:"absolute",top:3,left:hideOnOpen ? 21 : 3,width:22,height:22,borderRadius:"50%",background:hideOnOpen ? onAccent(navAccent) : textMute,transition:"left 0.15s" }}/>
                   </button>
                 </div>
 
@@ -7389,23 +7292,12 @@ export default function App() {
                     along with the canvas streak game - the Retro toggle below is
                     now the only appearance option. */}
 
-                <SettingsSection title="Modes" aria-label="Modes" open={modesOpen} onToggle={() => setModesOpen(o => !o)} border={border} textMain={textMain} textMute={textMute}
-                  icon={<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>}>
-                  {/* Simple mode */}
-                  <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 0" }}>
-                    <div style={{ display:"flex",alignItems:"center",gap:10 }}>
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-                      <div><span style={{ fontSize:14,color:textMain }}>Simple mode</span><p style={{ margin:0,fontSize:11,color:textMute }}>One page: budget left, add an expense, today's expenses.</p></div>
-                    </div>
-                    <button onClick={() => { haptic(6); setSimpleMode(s => !s); setShowSettings(false); }} style={{ width:44,height:24,borderRadius:99,border:"none",cursor:"pointer",position:"relative",background:simpleMode?"#4f46e5":"#e5e7eb",transition:"background 0.2s",flexShrink:0 }}>
-                      <div style={{ position:"absolute",top:2,left:simpleMode?22:2,width:20,height:20,borderRadius:"50%",background:"#fff",transition:"left 0.2s",boxShadow:"0 1px 4px rgba(0,0,0,0.2)" }}/>
-                    </button>
-                  </div>
-
+                <SettingsSection title="Travel mode" aria-label="Travel mode" open={modesOpen} onToggle={() => setModesOpen(o => !o)} border={border} textMain={textMain} textMute={textMute}
+                  icon={<Glyph d={ICON_PATHS.plane} color={textMute} size={15}/>}>
                   {/* Travel mode */}
                   <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 0" }}>
                     <div style={{ display:"flex",alignItems:"center",gap:10 }}>
-                      <span style={{ fontSize:15,lineHeight:1 }}>✈️</span>
+                      <Glyph d={ICON_PATHS.plane} color={textMute} size={15}/>
                       <div><span style={{ fontSize:14,color:textMain }}>Travel mode</span><p style={{ margin:0,fontSize:11,color:textMute }}>One page for the active trip: total, add form in foreign currency, its expenses only.</p></div>
                     </div>
                     <button onClick={() => { haptic(6); setTravelMode(tm => ({ ...tm, active: !tm.active })); setShowSettings(false); }} style={{ width:44,height:24,borderRadius:99,border:"none",cursor:"pointer",position:"relative",background:travelMode.active?"#f97316":"#e5e7eb",transition:"background 0.2s",flexShrink:0 }}>
@@ -7458,7 +7350,7 @@ export default function App() {
                   {/* Bank statement CSV import */}
                   <button onClick={() => { haptic(6); setShowSettings(false); setShowImport(true); }}
                     style={{ width:"100%",display:"flex",alignItems:"center",gap:10,padding:"10px 0",background:"none",border:"none",cursor:"pointer" }}>
-                    <span aria-hidden="true" style={{ fontSize:15,width:16,textAlign:"center" }}>📄</span>
+                    <Glyph d={ICON_PATHS.file} color={textMute} size={16}/>
                     <div style={{ flex:1,textAlign:"left" }}><p style={{ margin:0,fontSize:14,color:textMain }}>Import bank statement</p><p style={{ margin:0,fontSize:11,color:textMute }}>Add spends from your bank's CSV export</p></div>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={textMute} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display:"block",flexShrink:0 }}><polyline points="9 18 15 12 9 6"/></svg>
                   </button>
@@ -7493,7 +7385,7 @@ export default function App() {
                   </button>
                 </SettingsSection>
 
-                <p style={{ margin:"16px 0 0",fontSize:11,color:textMute,textAlign:"center" }}>mySpendr 2.0 (v4.3) · your money, your streak</p>
+                <p style={{ margin:"16px 0 0",fontSize:11,color:textMute,textAlign:"center" }}>mySpendr 2.0 (v4.4) · your money, your streak</p>
               </div>
             </div>
           </>
@@ -7502,7 +7394,7 @@ export default function App() {
         {/* ════════════════════════════════════════════════════════════════
             BOTTOM NAV - hidden in simple mode and travel mode (both single-page)
         ════════════════════════════════════════════════════════════════ */}
-        {!travelMode.active && !simpleMode && (
+        {!travelMode.active && (
         <div style={{ position:"fixed",bottom:0,left:0,right:0,background:isRetro?(dark?"rgba(27,27,27,0.97)":"rgba(244,241,230,0.96)"):isLuxe?LX.nav:dark?"rgba(3,7,18,0.92)":"rgba(255,255,255,0.92)",backdropFilter:"blur(16px)",WebkitBackdropFilter:"blur(16px)",borderTop:isRetro?`3px solid ${(dark?RETRO_THEME_DARK.border:RETRO_THEME.border)}`:`1px solid ${border}`,boxShadow:isRetro?"0 -3px 0px 0px rgba(14,28,84,0.06)":"none",display:"flex",alignItems:"stretch",zIndex:100,paddingBottom:"env(safe-area-inset-bottom,0px)" }}>
           {[
             { id:"home",      label:"Home",    icon:<HomeIcon size={22}/> },
@@ -7545,7 +7437,7 @@ export default function App() {
         </div>
         )}
         {/* Nav spacer - only needed when the nav is actually on screen */}
-        {!travelMode.active && !simpleMode && <div style={{ height:72 }}/>}
+        {!travelMode.active && <div style={{ height:72 }}/>}
       </div>
     </ErrorBoundary>
   );
